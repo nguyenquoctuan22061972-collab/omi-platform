@@ -23,7 +23,8 @@ CEO report. **Live retrieval is implemented but inert** pending an operator-supp
 endpoint spec + credential + budget (the one domain blocked by provider-documentation access).
 
 ## 3. Test suite & regression (Deliverable #6)
-- **KD tests: 62 pass** across 12 files (`AFFOS/tests/test_kd_*.py`).
+- **KD tests: 78 pass** across 13 files (`AFFOS/tests/test_kd_*.py`) after Revision R1 (was 62).
+  CI runs them via an additive `ci.yml` step. See `REVISION_R1.md` for the round-1 changes.
 - **Full suite: 289 tests — 0 failures, 3 errors.** The 3 errors are **pre-existing** on `main`
   (`ContentPipeline` import in `test_pilot_metering` / `test_provider_runner` / `test_baseline_runner`),
   recorded at preflight. **AFF-KD-001 introduces 0 new failures.**

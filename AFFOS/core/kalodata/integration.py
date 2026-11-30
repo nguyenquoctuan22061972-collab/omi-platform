@@ -1,18 +1,27 @@
-"""AFF-KD-001 — AFFOS integration seam (Phase 4). Additive; does NOT edit registry/router/orchestrator.
+"""AFF-KD-001 — AFFOS runtime integration seam (Phase 4; revised R1). Additive; no global mutation.
 
-The repo's integration registry (libs.integrations.registry.ADAPTERS) is left untouched. This module
-provides an explicit, feature-flagged seam an operator uses to register the Kalodata adapter into a
-registry mapping AT RUNTIME — only when KALODATA_ENABLED=1. Disabled by default: register() is a no-op
-unless the flag is set. No existing engine is modified or rewritten.
+Demonstrates the ACTUAL supported runtime path against the repo's integration registry
+(`libs.integrations.registry`), WITHOUT editing it and WITHOUT mutating its global `ADAPTERS` at import
+or at call time:
+
+  * `runtime_registry(env)` returns a COPY of `registry.ADAPTERS` with the Kalodata adapter added
+    ONLY when KALODATA_ENABLED=1 (feature flag OFF by default).
+  * `resolve(name, env, ...)` mirrors `registry.get_adapter(name, env)` over that augmented copy, so the
+    Kalodata adapter is reachable by name through the same convention the orchestrator/router use to
+    obtain an adapter — existing entries resolve exactly as before.
+
+No existing engine (registry/router/orchestrator) is modified or rewritten.
 """
 from __future__ import annotations
 
 import os
-from typing import Dict, Mapping, Optional, Type
+from typing import Dict, List, Mapping, Optional, Type
 
-from .adapter import KalodataAdapter
+from . import contracts
+from .adapter import KalodataAdapter          # importing this puts the repo root on sys.path for libs.*
 from .client import Transport
 from .config import ENV_ENABLED, KalodataConfig, load_config
+from .metering import KalodataMeter
 
 
 def is_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -22,16 +31,16 @@ def is_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
 
 def build_adapter(env: Optional[Mapping[str, str]] = None, *,
                   config: Optional[KalodataConfig] = None,
-                  transport: Optional[Transport] = None) -> KalodataAdapter:
+                  transport: Optional[Transport] = None,
+                  meter: Optional[KalodataMeter] = None) -> KalodataAdapter:
     env = dict(env or {})
-    return KalodataAdapter(env=env, config=config or load_config(env), transport=transport)
+    return KalodataAdapter(env=env, config=config or load_config(env), transport=transport, meter=meter)
 
 
 def register(adapters: Dict[str, Type], env: Optional[Mapping[str, str]] = None) -> Dict[str, Type]:
-    """Additively register the Kalodata adapter class into a COPY-friendly mapping.
+    """Additively add the Kalodata adapter class to a mapping ONLY when the flag is on.
 
-    Mutates and returns the given `adapters` dict ONLY when the feature flag is on. Pass a copy of the
-    repo registry (never the global) — this never touches libs.integrations.registry at import time.
+    Returns a COPY when it adds; returns the input untouched when disabled. Never mutates a global.
     """
     if is_enabled(env):
         adapters = dict(adapters)
@@ -39,6 +48,31 @@ def register(adapters: Dict[str, Type], env: Optional[Mapping[str, str]] = None)
     return adapters
 
 
-def registered_names(env: Optional[Mapping[str, str]] = None) -> list:
+def runtime_registry(env: Optional[Mapping[str, str]] = None) -> Dict[str, Type]:
+    """A COPY of the repo integration registry, augmented with Kalodata when enabled.
+
+    The real `libs.integrations.registry.ADAPTERS` global is read, copied, and never modified.
+    """
+    from libs.integrations import registry as _reg  # lazy: repo root is already on sys.path via adapter
+    return register(dict(_reg.ADAPTERS), env)
+
+
+def resolve(name: str, env: Optional[Mapping[str, str]] = None, *,
+            config: Optional[KalodataConfig] = None, transport: Optional[Transport] = None,
+            meter: Optional[KalodataMeter] = None):
+    """Resolve an adapter by name over the augmented registry — the supported runtime path.
+
+    Mirrors `registry.get_adapter(name, env)`: existing providers instantiate exactly as before; the
+    Kalodata adapter (present only when enabled) instantiates with its config/transport/meter.
+    """
+    reg = runtime_registry(env)
+    if name not in reg:
+        raise KeyError(f"adapter not registered: {name} (enabled={is_enabled(env)}); have {sorted(reg)}")
+    if name == KalodataAdapter.name:
+        return build_adapter(env, config=config, transport=transport, meter=meter)
+    return reg[name](dict(env or {}))           # existing adapters: same convention as registry.get_adapter
+
+
+def registered_names(env: Optional[Mapping[str, str]] = None) -> List[str]:
     """What this seam would add to a registry given the current flag (diagnostic)."""
     return [KalodataAdapter.name] if is_enabled(env) else []

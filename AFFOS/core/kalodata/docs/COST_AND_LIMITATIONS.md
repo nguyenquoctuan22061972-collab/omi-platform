@@ -10,6 +10,7 @@
 | All tests use | the **offline mock provider** (deterministic, no network) |
 | Metering path | `runtime.cost_ledger` `cost.call` rows, `provider="kalodata"`, `estimated_usd=0.0` on mock |
 | Budget guard | `metering.KalodataMeter` refuses any paid call without an approved ceiling, and hard-stops at the ceiling |
+| Live-path enforcement (R1) | the live client estimates `KALODATA_COST_PER_REQUEST_USD` **before** the call, refuses unpriced/unfunded/over-budget calls, and records LIVE usage after success (never hardcodes a price) |
 
 Live usage (when an operator enables it) is governed by `KALODATA_BUDGET_USD`; the client cannot spend
 beyond it, and cannot call at all without flags + credential + verified endpoint spec + injected transport.

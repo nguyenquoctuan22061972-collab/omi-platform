@@ -20,15 +20,17 @@ from libs.integrations.base import Adapter as _BaseAdapter  # noqa: E402
 from . import contracts
 from .client import LiveKalodataClient, Transport
 from .config import KalodataConfig, load_config
+from .metering import KalodataMeter
 from .mock_provider import MockKalodataProvider
 
 
 def resolve_provider(config: KalodataConfig, *, transport: Optional[Transport] = None,
                      env: Optional[Mapping[str, str]] = None,
+                     meter: Optional[KalodataMeter] = None,
                      capability: str = contracts.PRODUCT_RANKING) -> contracts.KalodataProvider:
     """Mock unless the whole live chain is ready AND a transport is present."""
     if config.live_ready(capability, env) and transport is not None:
-        return LiveKalodataClient(config, transport=transport, env=env)
+        return LiveKalodataClient(config, transport=transport, env=env, meter=meter)
     return MockKalodataProvider()
 
 
@@ -39,12 +41,14 @@ class KalodataAdapter(_BaseAdapter):
 
     def __init__(self, env: Optional[Mapping[str, str]] = None, *,
                  config: Optional[KalodataConfig] = None,
-                 transport: Optional[Transport] = None):
+                 transport: Optional[Transport] = None,
+                 meter: Optional[KalodataMeter] = None):
         self.required_env = []                       # no env is REQUIRED for the dry-run (mock) default
         super().__init__(env or {})
         self._env = dict(env or {})
         self.config = config or load_config(self._env)
         self._transport = transport
+        self._meter = meter
 
     def health(self) -> dict:
         base = super().health()
@@ -57,7 +61,7 @@ class KalodataAdapter(_BaseAdapter):
 
     def provider(self, capability: str = contracts.PRODUCT_RANKING) -> contracts.KalodataProvider:
         return resolve_provider(self.config, transport=self._transport, env=self._env,
-                                capability=capability)
+                                meter=self._meter, capability=capability)
 
     def fetch(self, query: contracts.Query) -> contracts.ProviderResponse:
         """Resolve a provider for this capability and fetch. Mock by default (no cost, no network)."""

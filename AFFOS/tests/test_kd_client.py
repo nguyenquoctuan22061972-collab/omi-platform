@@ -17,7 +17,8 @@ from kalodata.client import LiveKalodataClient, RawHttpResponse  # noqa: E402
 from kalodata.errors import ProviderDisabledError, ConfigError, AuthError  # noqa: E402
 
 READY_ENV = {"KALODATA_ENABLED": "1", "KALODATA_LIVE": "1", "KALODATA_API_KEY": "secretval",
-             "KALODATA_BASE_URL": "https://provider.invalid", "KALODATA_BUDGET_USD": "10"}
+             "KALODATA_BASE_URL": "https://provider.invalid", "KALODATA_BUDGET_USD": "10",
+             "KALODATA_COST_PER_REQUEST_USD": "0.01"}
 SPEC = {contracts.PRODUCT_RANKING: EndpointSpec(
     path="/v1/product/rank", field_map={"entity_id": "id", "gmv_estimated": "gmv"}, rows_path="data.rows")}
 
@@ -79,6 +80,56 @@ class TestLiveClientMachinery(unittest.TestCase):
                                env=READY_ENV, sleeper=lambda s: None)
         with self.assertRaises(AuthError):
             c.fetch(contracts.Query(capability=contracts.PRODUCT_RANKING))
+
+
+class TestBudgetEnforcement(unittest.TestCase):
+    """KD-REV-02: a paid request cannot bypass the budget guard."""
+
+    def _meter(self, budget):
+        from kalodata.metering import KalodataMeter
+        return KalodataMeter(None, budget_usd=budget)
+
+    def test_over_budget_refused_before_any_call(self):
+        from kalodata.errors import BudgetError
+        env = dict(READY_ENV, KALODATA_BUDGET_USD="0.005")   # ceiling below the 0.01 unit cost
+        called = {"n": 0}
+        def transport(req):
+            called["n"] += 1
+            return RawHttpResponse(200, {"data": {"rows": []}})
+        c = LiveKalodataClient(_cfg(env=env), transport=transport, env=env,
+                               meter=self._meter(0.005), sleeper=lambda s: None)
+        with self.assertRaises(BudgetError):
+            c.fetch(contracts.Query(capability=contracts.PRODUCT_RANKING))
+        self.assertEqual(called["n"], 0)                      # guard fired BEFORE the network call
+
+    def test_unpriced_live_call_refused(self):
+        # No evidence-based unit cost configured -> cannot meter -> refuse (no hardcoded price).
+        env = {k: v for k, v in READY_ENV.items() if k != "KALODATA_COST_PER_REQUEST_USD"}
+        called = {"n": 0}
+        def transport(req):
+            called["n"] += 1
+            return RawHttpResponse(200, {"data": {"rows": []}})
+        c = LiveKalodataClient(_cfg(env=env), transport=transport, env=env, sleeper=lambda s: None)
+        with self.assertRaises(ConfigError):
+            c.fetch(contracts.Query(capability=contracts.PRODUCT_RANKING))
+        self.assertEqual(called["n"], 0)
+
+    def test_records_live_usage_after_success(self):
+        meter = self._meter(10.0)
+        c = LiveKalodataClient(_cfg(), transport=lambda req: RawHttpResponse(200, {"data": {"rows": []}}),
+                               env=READY_ENV, meter=meter, sleeper=lambda s: None)
+        c.fetch(contracts.Query(capability=contracts.PRODUCT_RANKING))
+        self.assertAlmostEqual(meter.spent_estimate, 0.01)    # live usage recorded (not mock/zero)
+
+    def test_budget_depletes_across_calls(self):
+        from kalodata.errors import BudgetError
+        env = dict(READY_ENV, KALODATA_BUDGET_USD="0.015")    # room for exactly one 0.01 call
+        meter = self._meter(0.015)
+        c = LiveKalodataClient(_cfg(env=env), transport=lambda req: RawHttpResponse(200, {"data": {"rows": []}}),
+                               env=env, meter=meter, sleeper=lambda s: None)
+        c.fetch(contracts.Query(capability=contracts.PRODUCT_RANKING))        # 0.01 spent
+        with self.assertRaises(BudgetError):
+            c.fetch(contracts.Query(capability=contracts.PRODUCT_RANKING))    # 0.02 > 0.015
 
 
 if __name__ == "__main__":

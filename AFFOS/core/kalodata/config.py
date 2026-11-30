@@ -24,6 +24,7 @@ ENV_BASE_URL = "KALODATA_BASE_URL"          # operator-supplied, from official d
 ENV_MARKET = "KALODATA_MARKET"
 ENV_CURRENCY = "KALODATA_CURRENCY"
 ENV_BUDGET_USD = "KALODATA_BUDGET_USD"      # approved cost ceiling for live calls (0 => no budget)
+ENV_COST_PER_REQUEST = "KALODATA_COST_PER_REQUEST_USD"  # operator-supplied, evidence-based unit cost
 
 # Vietnam market defaults (AFF-KD-001 target).
 DEFAULT_MARKET = "VN"
@@ -71,6 +72,9 @@ class KalodataConfig:
     base_url: str = ""                      # operator-supplied
     credential_env: str = ENV_CREDENTIAL    # NAME of the env var holding the key
     budget_usd: float = 0.0                 # approved live-call ceiling; 0 => live disabled
+    cost_per_request_usd: Optional[float] = None  # operator-supplied unit cost (from provider pricing
+    #                                             evidence). None => a live paid call cannot be metered
+    #                                             and is refused (we never hardcode a provider price).
     rate_limit: RateLimitConfig = field(default_factory=RateLimitConfig)
     endpoints: Dict[str, EndpointSpec] = field(default_factory=dict)
 
@@ -119,6 +123,13 @@ def load_config(env: Optional[Mapping[str, str]] = None,
     except ValueError:
         budget = 0.0
 
+    cost_per_request: Optional[float]
+    raw_cpr = env.get(ENV_COST_PER_REQUEST)
+    try:
+        cost_per_request = float(raw_cpr) if raw_cpr not in (None, "") else None
+    except ValueError:
+        cost_per_request = None
+
     return KalodataConfig(
         enabled=_flag(ENV_ENABLED),
         live=_flag(ENV_LIVE),
@@ -126,5 +137,6 @@ def load_config(env: Optional[Mapping[str, str]] = None,
         currency=env.get(ENV_CURRENCY, DEFAULT_CURRENCY),
         base_url=env.get(ENV_BASE_URL, ""),
         budget_usd=budget,
+        cost_per_request_usd=cost_per_request,
         endpoints=endpoints or {},
     )

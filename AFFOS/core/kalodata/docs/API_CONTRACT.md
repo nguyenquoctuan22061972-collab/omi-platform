@@ -36,6 +36,14 @@ The live client (`client.LiveKalodataClient`) then:
 
 The **actual HTTP call is an operator-injected `transport`**; with none, the client is inert.
 
+### Cost & timeout enforcement (Revision R1)
+- **Budget (KD-REV-02):** per-request cost comes from `KALODATA_COST_PER_REQUEST_USD` (operator-supplied
+  pricing evidence — never hardcoded). The client refuses an unpriced, unfunded, or over-budget call
+  **before** the network call, and records LIVE usage after success.
+- **Timeout (KD-REV-03):** `RateLimitConfig.timeout_seconds` is carried on the `RequestDescriptor`
+  (reaches the transport boundary) and enforced by an outer watchdog so a hung request terminates within
+  the limit; retries stay bounded by `max_retries`.
+
 ## Authentication
 - Credential env **name** only: `KALODATA_API_KEY` (value in the secret store; never committed/logged).
 - Default scheme assumed by the client: `Authorization: Bearer <key>`. If the official docs specify a
