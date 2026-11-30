@@ -39,8 +39,14 @@ is_estimate, core_provenance{source, data_state, currency, fetched_at, is_verifi
 - **No credentials in Git history** — none were ever written to a tracked file.
 - **Disabled by default** — `KALODATA_ENABLED`/`KALODATA_LIVE` both default off; live client inert
   without an operator transport.
-- **Budget guard** — `metering.KalodataMeter` hard-stops a paid call that would exceed the approved
-  ceiling; an unfunded paid call is refused (`BudgetError`).
+- **Budget guard (hardened R2)** — `metering.KalodataMeter` validates the price (rejects
+  missing/zero/negative/NaN/infinite) and budget, **reserves** cost before the call under a lock so
+  concurrent requests cannot both pass the ceiling, and reconciles each reservation exactly once —
+  commit (billed) / release (not billed) / settle_uncertain (possibly billed → counted conservatively).
+  Append-only `cost.call` + `cost.confirm` audit rows. An unfunded/over-budget paid call is refused.
+- **Timeout & cancellation (R2)** — the live transport must declare `cancellable=True`, honor the
+  configured timeout, and support cancellation; a hung request is cancelled within a bounded grace and
+  never retried while it may still be running. A non-cancellable transport is refused for live execution.
 - **Rate limiting + bounded retry** — token bucket + capped exponential backoff; retries only
   retryable classes; auth/validation errors never retried.
 - **Respect provider terms** — only the capabilities legitimately offered by the provider are modeled;

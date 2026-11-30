@@ -67,6 +67,13 @@ class BudgetError(KalodataError):
     retryable = False
 
 
+class TransportCancellationError(KalodataError):
+    """A transport did not honor cancellation within the grace period. NEVER retryable — retrying could
+    overlap with a still-running request, so the client refuses to start another attempt."""
+    code = "kalodata_transport_not_cancellable"
+    retryable = False
+
+
 def classify_http_status(status: int) -> type[KalodataError]:
     """Map an HTTP status to an error class (used by the live client's response handler)."""
     if status in (401, 403):

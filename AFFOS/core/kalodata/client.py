@@ -1,33 +1,34 @@
-"""AFF-KD-001 — Live client machinery (Phase 2; revised R1). INERT by construction — no network here.
+"""AFF-KD-001 — Live client machinery (hardened R2). INERT by construction — no network in committed code.
 
-Like runtime.provider_runner, the ONLY place a real HTTP call could happen is an injected `transport`
-callable supplied by the operator. With no transport (the default), every live fetch raises before any
-call. This module imports no HTTP library and performs no I/O itself; it only:
-  * refuses unless config.require_live_ready(capability) passes (flag+live+budget+credential+base_url+spec),
-  * ENFORCES the cost budget BEFORE the call (KD-REV-02): estimates the request cost from the
-    operator-supplied unit price, refuses an unfunded/over-budget call, records usage after success,
-    and distinguishes live from mock usage — never hardcoding a provider price,
-  * ENFORCES a transport timeout (KD-REV-03): the configured timeout_seconds both reaches the transport
-    boundary (carried on the RequestDescriptor) AND is enforced by an outer watchdog so a hung request
-    terminates within the limit; retries stay bounded,
-  * rate-limits + retries (bounded) + classifies errors, extracts rows via rows_path.
+The ONLY place a real HTTP call could happen is an injected transport supplied by the operator. With no
+transport (the default), every live fetch raises before any call. This module imports no HTTP library
+and performs no I/O itself.
 
-The credential value is read from the environment BY NAME at call time and handed to the transport;
-it is never logged, never stored, never placed in committed code.
+R2 contract changes:
+  * TRANSPORT CANCELLATION (KD-R2-03): the transport is called as `transport(request, cancel_event)` and
+    MUST honor both `request.timeout_seconds` and the cancel Event. On timeout the client sets the cancel
+    Event and waits a bounded grace for the request to wind down; a retry only starts once the previous
+    attempt is confirmed finished (no overlapping requests, no uncontrolled background request). A
+    transport that does not declare `cancellable = True`, or ignores cancellation, is REFUSED for live
+    execution.
+  * COST RESERVATION (KD-R2-02): the request cost (validated finite > 0, operator-supplied) is reserved
+    against the budget BEFORE the call; on success it is committed (billed), and on ANY failure it is
+    settled conservatively (possibly billed) — never under-counting the budget.
 """
 from __future__ import annotations
 
+import math
 import os
 import threading
 import time
 from datetime import datetime, timezone
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Mapping, Optional
+from typing import Callable, Dict, List, Mapping, Optional, Protocol, runtime_checkable
 
 from . import contracts
 from .config import ENV_COST_PER_REQUEST, KalodataConfig
-from .errors import (ConfigError, ProviderDisabledError, TimeoutError_, ValidationError,
-                     classify_http_status)
+from .errors import (ConfigError, ProviderDisabledError, TimeoutError_, TransportCancellationError,
+                     ValidationError, classify_http_status)
 from .metering import KalodataMeter
 from .ratelimit import TokenBucket, run_with_retry
 
@@ -38,7 +39,7 @@ class RequestDescriptor:
     url: str
     headers: Dict[str, str] = field(default_factory=dict)
     params: Dict[str, object] = field(default_factory=dict)
-    timeout_seconds: float = 15.0            # KD-REV-03: carried to the transport boundary
+    timeout_seconds: float = 15.0            # carried to the transport boundary (real socket timeout)
 
 
 @dataclass(frozen=True)
@@ -47,10 +48,57 @@ class RawHttpResponse:
     body: object = None                      # parsed JSON (dict/list) the operator transport returns
 
 
-# A transport performs ONE real HTTP request. Injected by the operator; absent => inert.
-Transport = Callable[[RequestDescriptor], RawHttpResponse]
-# A timeout runner calls fn() and must not exceed `timeout` seconds; injectable for deterministic tests.
-TimeoutRunner = Callable[[Callable[[], object], float], object]
+@runtime_checkable
+class CancellableTransport(Protocol):
+    """A transport that supports real timeout + cancellation. `cancellable` must be True."""
+    cancellable: bool
+    def __call__(self, request: RequestDescriptor, cancel: "threading.Event") -> RawHttpResponse: ...
+
+
+class CancellableHttpTransport:
+    """Wrap a `(request, cancel_event) -> RawHttpResponse` function as a cancellable transport.
+
+    The wrapped function MUST return promptly when `cancel` is set and MUST honor
+    `request.timeout_seconds`. Operators supply the real implementation (e.g. requests/httpx with a
+    socket timeout and a cancel check); none is shipped here.
+    """
+    cancellable = True
+
+    def __init__(self, fn: Callable[[RequestDescriptor, "threading.Event"], RawHttpResponse]):
+        self._fn = fn
+
+    def __call__(self, request: RequestDescriptor, cancel: "threading.Event") -> RawHttpResponse:
+        return self._fn(request, cancel)
+
+
+# Back-compat type alias (the transport contract is now the cancellable one).
+Transport = CancellableTransport
+
+
+def _is_cancellable(transport) -> bool:
+    return bool(getattr(transport, "cancellable", False))
+
+
+def call_with_timeout(fn: Callable[[], object], timeout: float) -> object:
+    """Utility watchdog: run fn() on a daemon thread; raise TimeoutError_ if it overruns `timeout`.
+    NOTE: this does NOT cancel the underlying work — the live client uses the cancellable path below."""
+    box: Dict[str, object] = {}
+    err: Dict[str, BaseException] = {}
+
+    def _runner() -> None:
+        try:
+            box["v"] = fn()
+        except BaseException as e:  # noqa: BLE001
+            err["e"] = e
+
+    t = threading.Thread(target=_runner, daemon=True)
+    t.start()
+    t.join(timeout)
+    if t.is_alive():
+        raise TimeoutError_(f"operation exceeded {timeout}s timeout")
+    if "e" in err:
+        raise err["e"]
+    return box.get("v")
 
 
 def _dig(body: object, dotted: str) -> object:
@@ -65,47 +113,21 @@ def _dig(body: object, dotted: str) -> object:
     return cur
 
 
-def call_with_timeout(fn: Callable[[], object], timeout: float) -> object:
-    """Run fn() on a daemon thread; if it does not finish within `timeout`, abandon it and raise.
-
-    Guarantees control returns within ~timeout even if the transport hangs (a hung daemon thread is
-    abandoned, never blocking the caller). Deterministic in OUTCOME: a never-returning fn always raises.
-    """
-    box: Dict[str, object] = {}
-    err: Dict[str, BaseException] = {}
-
-    def _runner() -> None:
-        try:
-            box["v"] = fn()
-        except BaseException as e:  # noqa: BLE001 — re-raised on the caller thread below
-            err["e"] = e
-
-    t = threading.Thread(target=_runner, daemon=True)
-    t.start()
-    t.join(timeout)
-    if t.is_alive():
-        raise TimeoutError_(f"transport exceeded {timeout}s timeout")
-    if "e" in err:
-        raise err["e"]
-    return box.get("v")
-
-
 class LiveKalodataClient:
-    """KalodataProvider over an injected transport. Inert unless fully configured AND given a transport."""
+    """KalodataProvider over an injected cancellable transport. Inert unless fully configured."""
 
     is_mock = False
 
-    def __init__(self, config: KalodataConfig, *, transport: Optional[Transport] = None,
+    def __init__(self, config: KalodataConfig, *, transport=None,
                  env: Optional[Mapping[str, str]] = None,
                  meter: Optional[KalodataMeter] = None,
                  sleeper: Callable[[float], None] = time.sleep,
-                 timeout_runner: TimeoutRunner = call_with_timeout):
+                 cancel_grace_seconds: float = 2.0):
         self.config = config
         self.transport = transport
         self.env = env if env is not None else os.environ
         self.sleeper = sleeper
-        self.timeout_runner = timeout_runner
-        # Budget guard uses the approved ceiling; a real ledger can be attached by the caller's meter.
+        self._cancel_grace = cancel_grace_seconds
         self.meter = meter or KalodataMeter(None, budget_usd=config.budget_usd)
         rl = config.rate_limit
         self._bucket = TokenBucket(rate_per_second=rl.max_per_second, burst=rl.burst)
@@ -114,18 +136,18 @@ class LiveKalodataClient:
         return [c for c in contracts.CAPABILITIES if self.config.endpoint_verified(c)]
 
     def _auth_headers(self) -> Dict[str, str]:
-        # Read credential by name at call time; never logged. Transport decides the exact scheme.
         key = self.env.get(self.config.credential_env, "")
         return {"Authorization": f"Bearer {key}"} if key else {}
 
     def _estimate_cost(self) -> float:
-        """KD-REV-02: the per-request cost MUST come from operator-supplied pricing evidence.
-        If none is configured, a live paid call cannot be metered and is refused — no price is invented."""
+        """KD-R2-02: per-request cost from operator pricing evidence; reject missing/zero/neg/NaN/inf."""
         cpr = self.config.cost_per_request_usd
         if cpr is None:
             raise ConfigError(
                 f"no evidence-based per-request cost configured ({ENV_COST_PER_REQUEST}); a live paid "
                 f"call cannot be metered and is refused — provider prices are never hardcoded")
+        if isinstance(cpr, bool) or not isinstance(cpr, (int, float)) or not math.isfinite(cpr) or cpr <= 0:
+            raise ConfigError(f"invalid per-request price: {cpr!r} (must be finite and > 0)")
         return float(cpr)
 
     def _build_request(self, query: contracts.Query) -> RequestDescriptor:
@@ -144,43 +166,82 @@ class LiveKalodataClient:
         return RequestDescriptor(method=spec.method, url=url, headers=self._auth_headers(),
                                  params=params, timeout_seconds=self.config.rate_limit.timeout_seconds)
 
+    def _run_cancellable(self, req: RequestDescriptor) -> RawHttpResponse:
+        """Run one transport attempt with a real timeout + cancellation; never overlap a retry.
+
+        On timeout the cancel Event is set and we wait a bounded grace for the attempt to finish. If it
+        finishes (cancelled), we raise a RETRYABLE TimeoutError_ — safe, because the worker has joined so
+        a retry cannot overlap. If it does NOT finish, we raise a NON-retryable TransportCancellationError
+        so no second request is ever started alongside a still-running one.
+        """
+        cancel = threading.Event()
+        box: Dict[str, object] = {}
+        err: Dict[str, BaseException] = {}
+
+        def worker() -> None:
+            try:
+                box["r"] = self.transport(req, cancel)
+            except BaseException as e:  # noqa: BLE001
+                err["e"] = e
+
+        th = threading.Thread(target=worker, daemon=True)
+        th.start()
+        th.join(req.timeout_seconds)
+        if th.is_alive():
+            cancel.set()                                   # request actual cancellation
+            th.join(self._cancel_grace)
+            if th.is_alive():
+                raise TransportCancellationError(
+                    "transport did not honor cancellation within grace; refusing to start a retry that "
+                    "would overlap a still-running request")
+            raise TimeoutError_("request timed out and was cancelled")
+        if "e" in err:
+            raise err["e"]
+        return box["r"]  # type: ignore[return-value]
+
     def fetch(self, query: contracts.Query) -> contracts.ProviderResponse:
-        # Gate: refuses unless every live prerequisite is satisfied (raises ConfigError otherwise).
+        # Gate: refuses unless every live prerequisite is satisfied.
         self.config.require_live_ready(query.capability, self.env)
         if self.transport is None:
             raise ProviderDisabledError(
                 "no transport injected — live Kalodata client is inert until an operator wires a "
-                "real HTTP transport (with approved budget and verified endpoint spec)")
+                "real cancellable transport (with approved budget and verified endpoint spec)")
+        if not _is_cancellable(self.transport):
+            raise ConfigError(
+                "transport does not declare cancellable=True — refused for live execution (KD-R2-03 "
+                "requires a transport that supports real timeout + cancellation)")
 
-        # KD-REV-02: determine cost and enforce the budget BEFORE any network call.
         est = self._estimate_cost()
-        self.meter.check_budget(est)                         # refuses unfunded / over-budget calls
+        token = self.meter.reserve(query.capability, est)   # atomic ceiling check BEFORE any call
+        committed = False
+        try:
+            spec = self.config.endpoints[query.capability]
+            req = self._build_request(query)
 
-        spec = self.config.endpoints[query.capability]
-        req = self._build_request(query)
-        timeout_s = self.config.rate_limit.timeout_seconds
+            def _once() -> RawHttpResponse:
+                if not self._bucket.allow():
+                    self.sleeper(self._bucket.wait_time())
+                resp = self._run_cancellable(req)           # real timeout + cancellation
+                if resp.status >= 400:
+                    raise classify_http_status(resp.status)(f"HTTP {resp.status}", status=resp.status)
+                return resp
 
-        def _once() -> RawHttpResponse:
-            if not self._bucket.allow():
-                self.sleeper(self._bucket.wait_time())
-            # KD-REV-03: the only real call, bounded by the configured timeout at the transport boundary.
-            resp = self.timeout_runner(lambda: self.transport(req), timeout_s)
-            if resp.status >= 400:
-                raise classify_http_status(resp.status)(f"HTTP {resp.status}", status=resp.status)
-            return resp
+            resp = run_with_retry(_once, self.config.rate_limit, sleeper=self.sleeper)
 
-        resp = run_with_retry(_once, self.config.rate_limit, sleeper=self.sleeper)
+            rows = _dig(resp.body, spec.rows_path)
+            if not isinstance(rows, list):
+                raise ValidationError(f"expected a list of rows at rows_path='{spec.rows_path}'")
+            next_cursor = _dig(resp.body, "next_cursor") if isinstance(resp.body, dict) else None
 
-        # KD-REV-02: record actual estimated usage AFTER success, marked as LIVE (not mock).
-        self.meter.record_fetch(query.capability, estimated_usd=est, is_mock=False)
-
-        rows = _dig(resp.body, spec.rows_path)
-        if not isinstance(rows, list):
-            raise ValidationError(f"expected a list of rows at rows_path='{spec.rows_path}'")
-        next_cursor = _dig(resp.body, "next_cursor") if isinstance(resp.body, dict) else None
-        return contracts.ProviderResponse(
-            capability=query.capability, market=query.market, rows=list(rows),
-            retrieved_at=datetime.now(timezone.utc).isoformat(),
-            observation_period=query.period,
-            next_cursor=next_cursor if isinstance(next_cursor, str) else None,
-            page=query.page, is_mock=False)
+            self.meter.commit(token)                        # billed (success)
+            committed = True
+            return contracts.ProviderResponse(
+                capability=query.capability, market=query.market, rows=list(rows),
+                retrieved_at=datetime.now(timezone.utc).isoformat(),
+                observation_period=query.period,
+                next_cursor=next_cursor if isinstance(next_cursor, str) else None,
+                page=query.page, is_mock=False)
+        finally:
+            if not committed:
+                # Conservative: the request may have reached the provider despite the error/timeout.
+                self.meter.settle_uncertain(token)

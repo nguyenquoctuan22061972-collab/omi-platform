@@ -57,6 +57,27 @@ def runtime_registry(env: Optional[Mapping[str, str]] = None) -> Dict[str, Type]
     return register(dict(_reg.ADAPTERS), env)
 
 
+def activate(env: Optional[Mapping[str, str]] = None) -> bool:
+    """Make Kalodata reachable through the REAL runtime path (`registry.get_adapter`), when enabled.
+
+    Registers KalodataAdapter into the registry's additive EXTENSIONS hook — the built-in global ADAPTERS
+    is NOT modified. Idempotent. Returns True if Kalodata is now registered. No-op when the flag is OFF.
+    This is the runtime bootstrap step; it is NOT run at import time.
+    """
+    from libs.integrations import registry as _reg
+    if not is_enabled(env):
+        return False
+    if KalodataAdapter.name not in _reg.ADAPTERS:        # never shadow a built-in
+        _reg.register(KalodataAdapter.name, KalodataAdapter)
+    return True
+
+
+def deactivate() -> None:
+    """Remove Kalodata from the registry extension hook (built-in adapters untouched). Idempotent."""
+    from libs.integrations import registry as _reg
+    _reg.unregister(KalodataAdapter.name)
+
+
 def resolve(name: str, env: Optional[Mapping[str, str]] = None, *,
             config: Optional[KalodataConfig] = None, transport: Optional[Transport] = None,
             meter: Optional[KalodataMeter] = None):

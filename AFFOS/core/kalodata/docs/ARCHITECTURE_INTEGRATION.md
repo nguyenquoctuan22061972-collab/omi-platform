@@ -9,7 +9,8 @@ orchestrator files are untouched.
 | Existing seam | How AFF-KD-001 reuses it | Modified? |
 |---|---|---|
 | `libs/integrations/base.Adapter` | `KalodataAdapter` subclasses it (env-only, dry-run) | No |
-| `libs/integrations/registry.ADAPTERS` | NOT edited; `integration.register()` adds to a COPY at runtime when enabled | No |
+| `libs/integrations/registry` | **Additive extension hook** added (R2, demonstrably necessary): `_EXTENSIONS` (empty by default) + `register/unregister`; `get_adapter` consults it after the built-in `ADAPTERS`. The built-in `ADAPTERS` global is never mutated and `list_adapters()` is unchanged when empty. | Additive only |
+| Real runtime path | `libs/integrations/activation.py` → `registry.get_adapter(name, env)` is the actual dispatch path (Router/Orchestrator don't dispatch integration adapters). `integration.activate(env)` registers Kalodata into the hook when `KALODATA_ENABLED=1`. | — |
 | `AFFOS/runtime/provider_runner` (ProvidersDisabled/live-switch/credential-gate) | mirrored by `client`/`config` gating | No |
 | `AFFOS/runtime/cost_ledger` | `metering.KalodataMeter` records `cost.call` rows | No |
 | `AFFOS/core/provenance` | `provenance.stamp()` composes with `is_real`/`DATA_STATES`/`PRODUCTION_SOURCES` | No |
