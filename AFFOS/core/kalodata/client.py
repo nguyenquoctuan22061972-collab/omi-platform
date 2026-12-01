@@ -27,10 +27,10 @@ from typing import Callable, Dict, List, Mapping, Optional, Protocol, runtime_ch
 
 from . import contracts
 from .config import ENV_COST_PER_REQUEST, KalodataConfig
-from .errors import (ConfigError, ProviderDisabledError, TimeoutError_, TransportCancellationError,
-                     ValidationError, classify_http_status)
+from .errors import (ConfigError, KalodataError, ProviderDisabledError, TimeoutError_,
+                     TransportCancellationError, ValidationError, classify_http_status)
 from .metering import KalodataMeter
-from .ratelimit import TokenBucket, run_with_retry
+from .ratelimit import TokenBucket, backoff_delay
 
 
 @dataclass(frozen=True)
@@ -212,36 +212,51 @@ class LiveKalodataClient:
                 "requires a transport that supports real timeout + cancellation)")
 
         est = self._estimate_cost()
-        token = self.meter.reserve(query.capability, est)   # atomic ceiling check BEFORE any call
-        committed = False
-        try:
-            spec = self.config.endpoints[query.capability]
-            req = self._build_request(query)
+        spec = self.config.endpoints[query.capability]
+        req = self._build_request(query)
+        cfg = self.config.rate_limit
+        attempts = max(1, cfg.max_retries)
 
-            def _once() -> RawHttpResponse:
+        # KD-R3-02: reserve PER potentially-billable attempt. Each transport attempt that could reach the
+        # provider gets its OWN reservation BEFORE it runs, and is settled conservatively (counted as
+        # possibly billed) on any failure/timeout. When the budget cannot fund the NEXT attempt,
+        # reserve() raises BudgetError and we stop retrying — so the sum of paid attempts can never exceed
+        # the approved budget, and one reservation is never reused across multiple paid attempts.
+        last: Optional[BaseException] = None
+        for attempt in range(1, attempts + 1):
+            token = self.meter.reserve(query.capability, est)   # atomic ceiling check; BudgetError stops retries
+            committed = False
+            try:
                 if not self._bucket.allow():
                     self.sleeper(self._bucket.wait_time())
-                resp = self._run_cancellable(req)           # real timeout + cancellation
+                resp = self._run_cancellable(req)               # real timeout + cancellation (never overlaps)
                 if resp.status >= 400:
                     raise classify_http_status(resp.status)(f"HTTP {resp.status}", status=resp.status)
-                return resp
 
-            resp = run_with_retry(_once, self.config.rate_limit, sleeper=self.sleeper)
+                rows = _dig(resp.body, spec.rows_path)
+                if not isinstance(rows, list):
+                    raise ValidationError(f"expected a list of rows at rows_path='{spec.rows_path}'")
+                next_cursor = _dig(resp.body, "next_cursor") if isinstance(resp.body, dict) else None
 
-            rows = _dig(resp.body, spec.rows_path)
-            if not isinstance(rows, list):
-                raise ValidationError(f"expected a list of rows at rows_path='{spec.rows_path}'")
-            next_cursor = _dig(resp.body, "next_cursor") if isinstance(resp.body, dict) else None
-
-            self.meter.commit(token)                        # billed (success)
-            committed = True
-            return contracts.ProviderResponse(
-                capability=query.capability, market=query.market, rows=list(rows),
-                retrieved_at=datetime.now(timezone.utc).isoformat(),
-                observation_period=query.period,
-                next_cursor=next_cursor if isinstance(next_cursor, str) else None,
-                page=query.page, is_mock=False)
-        finally:
-            if not committed:
-                # Conservative: the request may have reached the provider despite the error/timeout.
-                self.meter.settle_uncertain(token)
+                self.meter.commit(token)                        # billed (success)
+                committed = True
+                return contracts.ProviderResponse(
+                    capability=query.capability, market=query.market, rows=list(rows),
+                    retrieved_at=datetime.now(timezone.utc).isoformat(),
+                    observation_period=query.period,
+                    next_cursor=next_cursor if isinstance(next_cursor, str) else None,
+                    page=query.page, is_mock=False)
+            except KalodataError as e:
+                last = e
+                if not committed:
+                    # Conservative: this attempt may have reached the provider despite the error/timeout.
+                    self.meter.settle_uncertain(token)
+                # Retry only a retryable error with attempts left; the NEXT loop's reserve() enforces that
+                # the retry itself is funded (else BudgetError propagates and we stop — never over budget).
+                if not e.retryable or attempt >= attempts:
+                    raise
+                self.sleeper(backoff_delay(attempt, cfg))
+        # The loop always returns or raises; this is a definite-failure backstop.
+        if last is not None:
+            raise last
+        raise RuntimeError("kalodata fetch: no attempt was made")
