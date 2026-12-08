@@ -1,7 +1,10 @@
 """QA — Shopee report normalization; no API calls or production revenue claims."""
+import os
+import sys
 import unittest
 
-from libs.affiliate.shopee import ShopeeAffiliateReportMapper
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+from libs.affiliate.shopee import ShopeeAffiliateReportMapper  # noqa: E402
 
 
 FIELD_MAP = {
