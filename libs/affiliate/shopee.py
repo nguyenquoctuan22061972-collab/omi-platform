@@ -10,7 +10,6 @@ import hashlib
 from decimal import Decimal, InvalidOperation
 from typing import Any, Mapping
 
-from AFFOS.core.money_status import canonical
 
 
 _REQUIRED_MAP = ("record_id", "order_id", "status", "commission", "currency")
@@ -65,7 +64,7 @@ class ShopeeAffiliateReportMapper:
         names = self.field_map
         record_id = _required_text(row, "record_id", names["record_id"])
         order_id = _required_text(row, "order_id", names["order_id"])
-        raw_status = canonical(_required_text(row, "status", names["status"]))
+        raw_status = _required_text(row, "status", names["status"]).strip().upper()
         if raw_status not in _STATUS_ALIASES:
             raise ValueError(f"unsupported Shopee commission status: {raw_status}")
         currency = _required_text(row, "currency", names["currency"]).upper()
