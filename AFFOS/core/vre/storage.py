@@ -1,0 +1,79 @@
+"""AFFOS-VRE-001 — Artifact persistence to AFFOS-controlled storage + retention. Stdlib only.
+
+In dry-run/mock the artifact's metadata (and, for a mock, a small placeholder descriptor) is persisted to
+a local directory (VRE_STORAGE_DIR) so the copy/retention path is exercised without any provider account
+or real download. The LIVE copy (downloading a real artifact to an operator-configured target,
+VRE_STORAGE_TARGET) is intentionally NOT implemented here — it requires operator config and a real
+transport, and is gated exactly like the live render path. No network in committed code.
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+from dataclasses import asdict
+from typing import List, Optional
+
+from .contracts import Artifact
+from .errors import PersistenceError
+
+
+class ArtifactStore:
+    """Persist artifact descriptors locally (dry-run) and prune by retention age.
+
+    base_dir="" → in-memory only (no filesystem writes); still returns a stored_ref so the lifecycle is
+    testable. retention_days=0 → keep (manual retention).
+    """
+
+    def __init__(self, base_dir: str = "", retention_days: int = 0):
+        self.base_dir = base_dir or ""
+        self.retention_days = max(0, int(retention_days))
+        self._mem: dict = {}
+
+    def persist(self, artifact: Artifact) -> Artifact:
+        """Write the artifact descriptor and return a copy carrying its stored_ref."""
+        descriptor = {**asdict(artifact), "_persisted_at": time.time()}
+        if not self.base_dir:
+            ref = f"mem://vre/{artifact.job_id}"
+            self._mem[artifact.job_id] = descriptor
+            return Artifact(**{**asdict(artifact), "stored_ref": ref})
+        try:
+            os.makedirs(self.base_dir, exist_ok=True)
+            path = os.path.join(self.base_dir, f"{artifact.job_id}.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(descriptor, fh, ensure_ascii=False)
+        except OSError as e:
+            raise PersistenceError(f"failed to persist artifact {artifact.job_id}: {e}") from None
+        return Artifact(**{**asdict(artifact), "stored_ref": f"file://{path}"})
+
+    def prune(self, now: Optional[float] = None) -> List[str]:
+        """Remove descriptors older than retention_days. Returns the list of pruned job_ids.
+
+        retention_days=0 keeps everything. READ-SAFE: never raises on a single bad file; skips it.
+        """
+        if self.retention_days <= 0:
+            return []
+        now = now if now is not None else time.time()
+        cutoff = now - self.retention_days * 86400
+        pruned: List[str] = []
+        if not self.base_dir:
+            for job_id, d in list(self._mem.items()):
+                if d.get("_persisted_at", now) < cutoff:
+                    del self._mem[job_id]
+                    pruned.append(job_id)
+            return pruned
+        if not os.path.isdir(self.base_dir):
+            return []
+        for fname in os.listdir(self.base_dir):
+            if not fname.endswith(".json"):
+                continue
+            path = os.path.join(self.base_dir, fname)
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    d = json.load(fh)
+                if d.get("_persisted_at", now) < cutoff:
+                    os.remove(path)
+                    pruned.append(fname[:-5])
+            except (OSError, ValueError):
+                continue
+        return pruned
