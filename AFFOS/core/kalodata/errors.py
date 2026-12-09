@@ -74,6 +74,15 @@ class TransportCancellationError(KalodataError):
     retryable = False
 
 
+class WorkerContainmentError(KalodataError):
+    """KD-R4-03: too many non-cooperative transport workers are still alive (they ignored cancellation and
+    Python cannot forcibly terminate them). The client FAILS CLOSED and refuses to start another live
+    attempt until a stuck worker actually exits and frees its slot. NEVER retryable — retrying would spawn
+    yet another thread that may also hang, so the bound is a hard stop."""
+    code = "kalodata_worker_containment"
+    retryable = False
+
+
 def classify_http_status(status: int) -> type[KalodataError]:
     """Map an HTTP status to an error class (used by the live client's response handler)."""
     if status in (401, 403):

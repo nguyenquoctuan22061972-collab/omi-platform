@@ -14,6 +14,18 @@ R2 contract changes:
   * COST RESERVATION (KD-R2-02): the request cost (validated finite > 0, operator-supplied) is reserved
     against the budget BEFORE the call; on success it is committed (billed), and on ANY failure it is
     settled conservatively (possibly billed) — never under-counting the budget.
+
+R4 contract changes:
+  * RESERVATION SAFETY FOR ALL EXCEPTIONS (KD-R4-02): the per-attempt reservation is reconciled exactly
+    once on EVERY exit path — not only on KalodataError. A transport that raises a non-Kalodata error
+    (OSError, RuntimeError, etc.) no longer leaks a reservation: the attempt's reservation is settled
+    conservatively (possibly billed) before the error propagates, and only a *retryable KalodataError*
+    is ever retried.
+  * NON-COOPERATIVE WORKER CONTAINMENT (KD-R4-03): Python cannot forcibly terminate a thread that ignores
+    cancellation. When a transport worker is still alive after the cancel grace, the client records it as a
+    leaked (non-cooperative) worker and reaps it only when it actually exits. A hard bound caps how many
+    such workers may be outstanding; once the bound is reached the client FAILS CLOSED with a typed
+    WorkerContainmentError and starts no further live attempt until a stuck worker frees its slot.
 """
 from __future__ import annotations
 
@@ -28,7 +40,8 @@ from typing import Callable, Dict, List, Mapping, Optional, Protocol, runtime_ch
 from . import contracts
 from .config import ENV_COST_PER_REQUEST, KalodataConfig
 from .errors import (ConfigError, KalodataError, ProviderDisabledError, TimeoutError_,
-                     TransportCancellationError, ValidationError, classify_http_status)
+                     TransportCancellationError, ValidationError, WorkerContainmentError,
+                     classify_http_status)
 from .metering import KalodataMeter
 from .ratelimit import TokenBucket, backoff_delay
 
@@ -122,7 +135,8 @@ class LiveKalodataClient:
                  env: Optional[Mapping[str, str]] = None,
                  meter: Optional[KalodataMeter] = None,
                  sleeper: Callable[[float], None] = time.sleep,
-                 cancel_grace_seconds: float = 2.0):
+                 cancel_grace_seconds: float = 2.0,
+                 max_noncooperative_workers: int = 2):
         self.config = config
         self.transport = transport
         self.env = env if env is not None else os.environ
@@ -131,6 +145,11 @@ class LiveKalodataClient:
         self.meter = meter or KalodataMeter(None, budget_usd=config.budget_usd)
         rl = config.rate_limit
         self._bucket = TokenBucket(rate_per_second=rl.max_per_second, burst=rl.burst)
+        # KD-R4-03: bounded containment for transport workers that ignore cancellation. Python cannot kill
+        # such a thread, so we only cap how many may be outstanding and fail closed past the bound.
+        self._max_noncoop = max(0, int(max_noncooperative_workers))
+        self._leaked_lock = threading.Lock()
+        self._leaked_workers = 0
 
     def capabilities(self) -> List[str]:
         return [c for c in contracts.CAPABILITIES if self.config.endpoint_verified(c)]
@@ -166,13 +185,44 @@ class LiveKalodataClient:
         return RequestDescriptor(method=spec.method, url=url, headers=self._auth_headers(),
                                  params=params, timeout_seconds=self.config.rate_limit.timeout_seconds)
 
+    def _noncooperative_count(self) -> int:
+        """KD-R4-03: how many leaked (still-alive, cancellation-ignoring) workers are outstanding."""
+        with self._leaked_lock:
+            return self._leaked_workers
+
+    def _assert_worker_slot_available(self) -> None:
+        """KD-R4-03 gate: fail closed BEFORE starting a worker if the containment bound is reached.
+        Raised before any reservation is taken, so no cost is ever reserved for an attempt we refuse."""
+        with self._leaked_lock:
+            if self._leaked_workers >= self._max_noncoop:
+                raise WorkerContainmentError(
+                    f"non-cooperative worker bound reached ({self._leaked_workers}/{self._max_noncoop}); "
+                    f"refusing to start another live attempt until a stuck transport thread exits — Python "
+                    f"cannot forcibly terminate it")
+
+    def _register_noncooperative(self, th: "threading.Thread") -> None:
+        """KD-R4-03: record a worker that ignored cancellation, and release its slot only when it actually
+        exits. A reaper daemon joins the stuck thread (no timeout) and decrements the count when — and only
+        when — the thread really finishes. A thread that never finishes holds its slot forever, so a
+        persistently broken transport eventually exhausts the bound and all further live calls fail closed."""
+        with self._leaked_lock:
+            self._leaked_workers += 1
+
+        def _reap() -> None:
+            th.join()                                      # wait as long as it takes for the real exit
+            with self._leaked_lock:
+                self._leaked_workers -= 1
+
+        threading.Thread(target=_reap, daemon=True).start()
+
     def _run_cancellable(self, req: RequestDescriptor) -> RawHttpResponse:
         """Run one transport attempt with a real timeout + cancellation; never overlap a retry.
 
         On timeout the cancel Event is set and we wait a bounded grace for the attempt to finish. If it
         finishes (cancelled), we raise a RETRYABLE TimeoutError_ — safe, because the worker has joined so
-        a retry cannot overlap. If it does NOT finish, we raise a NON-retryable TransportCancellationError
-        so no second request is ever started alongside a still-running one.
+        a retry cannot overlap. If it does NOT finish, the worker is recorded for bounded containment
+        (KD-R4-03) and we raise a NON-retryable TransportCancellationError so no second request is ever
+        started alongside a still-running one.
         """
         cancel = threading.Event()
         box: Dict[str, object] = {}
@@ -191,6 +241,7 @@ class LiveKalodataClient:
             cancel.set()                                   # request actual cancellation
             th.join(self._cancel_grace)
             if th.is_alive():
+                self._register_noncooperative(th)          # KD-R4-03: track + reap only on real exit
                 raise TransportCancellationError(
                     "transport did not honor cancellation within grace; refusing to start a retry that "
                     "would overlap a still-running request")
@@ -224,6 +275,9 @@ class LiveKalodataClient:
         # the approved budget, and one reservation is never reused across multiple paid attempts.
         last: Optional[BaseException] = None
         for attempt in range(1, attempts + 1):
+            # KD-R4-03: fail closed BEFORE reserving cost if too many non-cooperative workers are stuck.
+            # Raised here (pre-reservation) so a refused attempt never leaves a dangling reservation.
+            self._assert_worker_slot_available()
             token = self.meter.reserve(query.capability, est)   # atomic ceiling check; BudgetError stops retries
             committed = False
             try:
@@ -246,14 +300,18 @@ class LiveKalodataClient:
                     observation_period=query.period,
                     next_cursor=next_cursor if isinstance(next_cursor, str) else None,
                     page=query.page, is_mock=False)
-            except KalodataError as e:
+            except BaseException as e:                          # KD-R4-02: reconcile on EVERY exit path
                 last = e
                 if not committed:
-                    # Conservative: this attempt may have reached the provider despite the error/timeout.
+                    # Conservative: this attempt may have reached the provider despite the error/timeout
+                    # (including a non-Kalodata error like OSError/RuntimeError). settle_uncertain is
+                    # idempotent, so this reconciles the reservation exactly once — no leak, no double-count.
                     self.meter.settle_uncertain(token)
-                # Retry only a retryable error with attempts left; the NEXT loop's reserve() enforces that
-                # the retry itself is funded (else BudgetError propagates and we stop — never over budget).
-                if not e.retryable or attempt >= attempts:
+                # Retry ONLY a retryable KalodataError with attempts left; anything else (ConfigError,
+                # BudgetError, OSError, RuntimeError, KeyboardInterrupt, …) propagates immediately. The NEXT
+                # loop's reserve() re-checks that a retry is funded (else BudgetError stops us — never over
+                # budget).
+                if not (isinstance(e, KalodataError) and e.retryable) or attempt >= attempts:
                     raise
                 self.sleeper(backoff_delay(attempt, cfg))
         # The loop always returns or raises; this is a definite-failure backstop.
