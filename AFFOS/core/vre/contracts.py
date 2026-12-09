@@ -77,16 +77,33 @@ class RenderSpec:
                              "idempotency_key": compute_idempotency_key(self)})
 
     def validate(self) -> None:
+        """Type-safe validation. Every malformed shape raises ValidationError (never TypeError/
+        AttributeError), so the API boundary can always map a bad request to 400, not 500."""
+        import math
+
+        from .asset_policy import validate_asset_url
         from .errors import ValidationError
-        if not self.template_id or not isinstance(self.template_id, str):
-            raise ValidationError("template_id is required")
+        if not isinstance(self.template_id, str) or not self.template_id:
+            raise ValidationError("template_id is required (non-empty string)")
         if self.aspect_ratio not in ASPECT_RATIOS:
             raise ValidationError(f"unsupported aspect_ratio: {self.aspect_ratio!r}")
-        if self.duration_s is not None and (self.duration_s <= 0 or self.duration_s > 3600):
-            raise ValidationError(f"invalid duration_s: {self.duration_s!r}")
+        if self.duration_s is not None:
+            if isinstance(self.duration_s, bool) or not isinstance(self.duration_s, (int, float)):
+                raise ValidationError(f"duration_s must be a number: {self.duration_s!r}")
+            if not math.isfinite(self.duration_s):
+                raise ValidationError(f"duration_s must be finite: {self.duration_s!r}")
+            if self.duration_s <= 0 or self.duration_s > 3600:
+                raise ValidationError(f"duration_s out of bounds (0,3600]: {self.duration_s!r}")
+        if not isinstance(self.variables, dict):
+            raise ValidationError("variables must be an object/dict")
+        if not isinstance(self.assets, (list, tuple)):
+            raise ValidationError("assets must be a list")
+        if not isinstance(self.subtitles, SubtitleSpec):
+            raise ValidationError("subtitles must be a SubtitleSpec")
+        if not isinstance(self.output_format, str) or not self.output_format:
+            raise ValidationError("output_format must be a non-empty string")
         for url in self.assets:
-            if not isinstance(url, str) or not url.lower().startswith(("http://", "https://")):
-                raise ValidationError(f"asset must be an http(s) URL: {url!r}")
+            validate_asset_url(url)        # SSRF hard gate (scheme + internal-host/IP policy)
 
 
 @dataclass(frozen=True)

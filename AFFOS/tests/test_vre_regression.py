@@ -20,6 +20,7 @@ VRE_MODULES = [
     "vre", "vre.contracts", "vre.config", "vre.errors", "vre.ratelimit", "vre.worker",
     "vre.metering", "vre.mock_provider", "vre.webhook", "vre.storage", "vre.client",
     "vre.creatomate_adapter", "vre.adapter", "vre.subtitles", "vre.second_provider_stub",
+    "vre.asset_policy",
 ]
 
 

@@ -46,12 +46,18 @@ def verify_signature(secret: str, body: bytes, provided: str) -> bool:
 
 
 class WebhookVerifier:
-    """Verify + parse render-completion webhooks; idempotent on (job_id, status)."""
+    """Verify + parse render-completion webhooks; idempotent on (provider, job_id, status).
 
-    def __init__(self, secret: str, provider: str = "creatomate"):
+    `seen` is the deduplication store. Pass a SHARED set (e.g. a process-global) so dedup is effective
+    ACROSS HTTP requests — a per-instance default set only dedups within one verifier instance. This
+    process-local store is NOT durable across restarts or replicas; durable dedup (a DB/ledger key) is a
+    separate follow-up and is documented as such — the webhook itself is non-mutating either way.
+    """
+
+    def __init__(self, secret: str, provider: str = "creatomate", *, seen: Optional[Set[str]] = None):
         self._secret = secret or ""
         self._provider = provider
-        self._seen: Set[str] = set()
+        self._seen: Set[str] = seen if seen is not None else set()
 
     def verify_and_parse(self, headers: Mapping[str, str], body: bytes) -> RenderEvent:
         provided = extract_signature(headers)
@@ -72,7 +78,7 @@ class WebhookVerifier:
                            artifact_url=str(artifact_url) if artifact_url else None, raw=payload)
 
     def is_duplicate(self, event: RenderEvent) -> bool:
-        key = f"{event.job_id}:{event.status}"
+        key = f"{event.provider}:{event.job_id}:{event.status}"
         if key in self._seen:
             return True
         self._seen.add(key)

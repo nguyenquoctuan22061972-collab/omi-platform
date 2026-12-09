@@ -31,7 +31,10 @@ Resubmitting an identical spec returns the **same** `job_id` (idempotent).
 ## webhook (provider → AFFOS)
 Body carries `{job_id|id, status, url?}`. The `X-Signature` (or `X-Creatomate-Signature`) header must be
 `HMAC-SHA256(VRE_WEBHOOK_SECRET, raw_body)` hex. Bad/missing signature → `401`, never acted upon.
-Idempotent on `(job_id,status)` — a provider retry is reported as `duplicate:true`.
+Deduplicated on `(provider, job_id, status)` via a **process-global** store, so a provider retry across
+separate HTTP requests in one process is reported as `duplicate:true`. This dedup is **process-local, not
+durable** across restarts or replicas (a DB/ledger-keyed dedup is a documented follow-up); the webhook is
+non-mutating, so this is a reporting guard, not persisted state.
 
 ## Live wire-contract (operator-supplied; NOT in code)
 The real Creatomate paths/signatures/response fields are provided via `config.EndpointSpec` from CURRENT

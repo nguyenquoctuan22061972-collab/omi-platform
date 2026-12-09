@@ -30,6 +30,7 @@ def _tok(roles):
 class TestVreApi(unittest.TestCase):
     def setUp(self):
         vre_api._MOCK_ADAPTER = None          # reset process-global mock between tests
+        vre_api._WEBHOOK_SEEN.clear()         # reset process-global webhook dedup between tests
 
     # ---- health ----
     def test_health_requires_auth(self):
@@ -61,6 +62,25 @@ class TestVreApi(unittest.TestCase):
         code, _ = vre_api.handle_submit(b"{bad", _tok(["Admin"]), ENV_ON)
         self.assertEqual(code, 400)
         code, _ = vre_api.handle_submit(b'{"no_template":1}', _tok(["Admin"]), ENV_ON)
+        self.assertEqual(code, 400)
+
+    def test_submit_malformed_types_are_400_not_500(self):
+        # Review finding #3: non-numeric duration_s / wrong-shaped fields must be 400, never 500.
+        cases = [
+            {"template_id": "t", "duration_s": "abc"},
+            {"template_id": "t", "duration_s": {"x": 1}},
+            {"template_id": "t", "variables": [1, 2]},
+            {"template_id": "t", "assets": "https://ok/a.png"},   # string, not a list
+            {"template_id": "t", "subtitles": ["nope"]},
+        ]
+        for body in cases:
+            code, _ = vre_api.handle_submit(json.dumps(body).encode(), _tok(["Admin"]), ENV_ON)
+            self.assertEqual(code, 400, body)
+
+    def test_submit_internal_asset_rejected(self):
+        # Review finding #4: SSRF — an internal asset URL is rejected at submit (400), never fetched.
+        body = {"template_id": "t", "assets": ["http://169.254.169.254/latest/meta-data/"]}
+        code, _ = vre_api.handle_submit(json.dumps(body).encode(), _tok(["Admin"]), ENV_ON)
         self.assertEqual(code, 400)
 
     # ---- full mock lifecycle ----
@@ -106,6 +126,16 @@ class TestVreApi(unittest.TestCase):
         hdr = {"X-Signature": compute_signature("wh-secret", raw)}
         code, body = vre_api.handle_webhook(raw, hdr, ENV_OFF)
         self.assertEqual(code, 404)
+
+    def test_webhook_dedup_across_requests(self):
+        # Review finding #1: a provider retry across SEPARATE requests must be recognized as duplicate.
+        raw = json.dumps({"job_id": "vrj_dup", "status": "succeeded"}).encode()
+        hdr = {"X-Signature": compute_signature("wh-secret", raw)}
+        c1, b1 = vre_api.handle_webhook(raw, hdr, ENV_ON)   # request 1
+        c2, b2 = vre_api.handle_webhook(raw, hdr, ENV_ON)   # request 2 (new verifier instance)
+        self.assertEqual((c1, c2), (200, 200))
+        self.assertFalse(b1["duplicate"])
+        self.assertTrue(b2["duplicate"])
 
 
 if __name__ == "__main__":

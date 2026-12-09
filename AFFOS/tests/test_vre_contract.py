@@ -53,6 +53,20 @@ class TestContract(unittest.TestCase):
             RenderSpec(template_id="t", assets=["ftp://x"]).validate()
         RenderSpec(template_id="t", aspect_ratio="9:16", assets=["https://ok/a.png"]).validate()
 
+    def test_spec_validation_is_type_safe(self):
+        # Review finding #3: malformed shapes raise ValidationError, never TypeError/AttributeError.
+        for dur in ("abc", {"x": 1}, [1], float("nan"), float("inf"), True, 0, -5, 999999):
+            with self.assertRaises(ValidationError):
+                RenderSpec(template_id="t", duration_s=dur).validate()
+        with self.assertRaises(ValidationError):
+            RenderSpec(template_id="t", variables=[1, 2]).validate()         # not a dict
+        with self.assertRaises(ValidationError):
+            RenderSpec(template_id="t", assets="https://ok/a.png").validate()  # not a list
+        with self.assertRaises(ValidationError):
+            RenderSpec(template_id="t", subtitles={"enabled": True}).validate()  # not a SubtitleSpec
+        with self.assertRaises(ValidationError):
+            RenderSpec(template_id=123).validate()                            # template not a string
+
     def test_idempotency_key_is_stable_and_order_independent(self):
         a = RenderSpec(template_id="t", variables={"x": 1}, assets=["https://b", "https://a"],
                        subtitles=SubtitleSpec(enabled=True, language="vi-VN"))

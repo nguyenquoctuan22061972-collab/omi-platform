@@ -49,3 +49,19 @@ python3 -m unittest AFFOS.tests.test_revenue_api AFFOS.tests.test_revenue_store 
 - Vietnamese subtitle/voice accuracy UNVERIFIED until Stage D POC (≤3 renders).
 - Storage target + retention + reachable webhook URL are prod/operator config.
 - Second provider live deferred (contract + conformance only).
+- Webhook dedup is process-local (not durable across restarts/replicas) — durable DB/ledger-keyed dedup
+  is a documented follow-up; the webhook is non-mutating in the meantime.
+- Asset SSRF gate is a STATIC check (no DNS lookup); the live transport must re-check the resolved
+  address at fetch time — this remains a hard gate for Stage D and no live fetch is authorized yet.
+
+## Revision R1 — Stage C CTO review fixes (head after fixes)
+CTO review on PR #20 (CI green, additive, correctly based) requested 4 correctness/security fixes before
+Stage C acceptance. All fixed additively; boundaries unchanged (mock-only, flags OFF, no live/paid render,
+no deploy, no merge). VRE suite now **76 tests OK** (+10).
+
+| # | Finding | Fix | Tests |
+|---|---|---|---|
+| 1 | Webhook idempotency ineffective across requests (new `WebhookVerifier` per request) | `WebhookVerifier(seen=…)` injectable store; `vre_api` passes a process-global `_WEBHOOK_SEEN`; dedup key is `(provider, job_id, status)`; honesty: documented process-local, not durable | `test_vre_api.test_webhook_dedup_across_requests` |
+| 2 | Path traversal via `artifact.job_id` in `ArtifactStore` | `_safe_name()` rejects separators/`..`/NUL/disallowed chars; file path verified contained under the realpath root | `test_vre_storage.test_path_traversal_rejected_{in_memory,on_disk}`, `test_safe_id_still_persists` |
+| 3 | `RenderSpec` validation not type-safe (TypeError→500) | `validate()` checks types/finiteness/bounds for duration/variables/assets/subtitles/template/output; API boundary type-guards variables/assets/subtitles → 400 | `test_vre_contract.test_spec_validation_is_type_safe`, `test_vre_api.test_submit_malformed_types_are_400_not_500` |
+| 4 | Asset validation only checked http(s) prefix (SSRF) | new `asset_policy.validate_asset_url`: https-only, rejects localhost/RFC1918/link-local(incl. 169.254.169.254)/reserved/multicast/internal names; wired into `RenderSpec.validate()`; hard gate for Stage D | `test_vre_asset_policy.py`, `test_vre_api.test_submit_internal_asset_rejected` |

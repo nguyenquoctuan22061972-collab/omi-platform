@@ -53,6 +53,29 @@ class TestStorage(unittest.TestCase):
             self.assertIn("fold", pruned)
             self.assertFalse(os.path.exists(os.path.join(d, "fold.json")))
 
+    def test_path_traversal_rejected_in_memory(self):
+        # Review finding #2: a provider-controlled id must not escape storage.
+        from vre.errors import PersistenceError
+        st = ArtifactStore("")
+        for bad in ("../../outside", "a/b", "..", "", "with\x00nul", "a\\b"):
+            with self.assertRaises(PersistenceError):
+                st.persist(_art(bad))
+
+    def test_path_traversal_rejected_on_disk(self):
+        from vre.errors import PersistenceError
+        with tempfile.TemporaryDirectory() as d:
+            st = ArtifactStore(d)
+            with self.assertRaises(PersistenceError):
+                st.persist(_art("../../../etc/passwd"))
+            # nothing was written outside the root
+            parent = os.path.dirname(d)
+            self.assertFalse(os.path.exists(os.path.join(parent, "passwd.json")))
+
+    def test_safe_id_still_persists(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = ArtifactStore(d).persist(_art("vrj_abc-123.v2"))
+            self.assertTrue(out.stored_ref.startswith("file://"))
+
 
 if __name__ == "__main__":
     unittest.main()

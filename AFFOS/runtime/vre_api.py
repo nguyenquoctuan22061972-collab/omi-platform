@@ -39,6 +39,10 @@ _INTEGRITY = ("MOCK — synthetic render artifact, NOT a verified production vid
 
 # Process-global mock adapter so submit -> status share in-process job state within one server process.
 _MOCK_ADAPTER = None
+# Process-global webhook dedup store so (provider, job_id, status) is deduplicated ACROSS HTTP requests
+# within this process. NOTE: process-local only — NOT durable across restarts/replicas (a DB/ledger-keyed
+# dedup is a documented follow-up). The webhook is non-mutating, so this is a reporting guard, not state.
+_WEBHOOK_SEEN: set = set()
 
 
 def _enabled(env: Mapping[str, str]) -> bool:
@@ -113,13 +117,28 @@ def handle_submit(raw_body: bytes, headers, env=None, *, store=None, verify=None
         return 400, {"error": "invalid JSON body"}
     if not isinstance(body, dict) or not body.get("template_id"):
         return 400, {"error": "template_id is required"}
-    sub = body.get("subtitles") or {}
+    # Type-guard the request shape at the boundary so a malformed body is 400, never 500.
+    variables = body.get("variables")
+    if variables is None:
+        variables = {}
+    if not isinstance(variables, dict):
+        return 400, {"error": "variables must be an object"}
+    assets = body.get("assets")
+    if assets is None:
+        assets = []
+    if not isinstance(assets, list):
+        return 400, {"error": "assets must be a list"}
+    sub = body.get("subtitles")
+    if sub is None:
+        sub = {}
+    if not isinstance(sub, dict):
+        return 400, {"error": "subtitles must be an object"}
     spec = RenderSpec(
         template_id=str(body["template_id"]),
-        variables=body.get("variables") or {},
+        variables=variables,
         aspect_ratio=str(body.get("aspect_ratio") or "9:16"),
         duration_s=body.get("duration_s"),
-        assets=list(body.get("assets") or []),
+        assets=assets,
         subtitles=SubtitleSpec(enabled=bool(sub.get("enabled", False)),
                                language=str(sub.get("language") or "vi-VN"),
                                source=str(sub.get("source") or "transcription")),
@@ -187,7 +206,9 @@ def handle_webhook(raw_body: bytes, headers, env=None, *, store=None) -> Tuple[i
     from vre.webhook import WebhookVerifier
     from vre.errors import WebhookSignatureError, ValidationError
     secret = env.get(ENV_WEBHOOK_SECRET, "")
-    verifier = WebhookVerifier(secret, provider=env.get("VRE_PROVIDER", DEFAULT_PROVIDER))
+    # Shared process-global dedup store => a provider retry across requests is recognized as a duplicate.
+    verifier = WebhookVerifier(secret, provider=env.get("VRE_PROVIDER", DEFAULT_PROVIDER),
+                               seen=_WEBHOOK_SEEN)
     try:
         event = verifier.verify_and_parse(headers, raw_body or b"")
     except WebhookSignatureError as e:

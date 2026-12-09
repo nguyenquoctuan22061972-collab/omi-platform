@@ -10,12 +10,30 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from dataclasses import asdict
 from typing import List, Optional
 
 from .contracts import Artifact
 from .errors import PersistenceError
+
+# A safe artifact id for use in a filesystem path / dict key: no separators, no traversal, no NUL.
+_SAFE_ID = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def _safe_name(job_id: str) -> str:
+    """Return job_id if it is a safe single path segment; else raise PersistenceError.
+
+    A provider-controlled id such as '../../outside' or 'a/b' must never be interpolated into a path.
+    """
+    if not isinstance(job_id, str) or not job_id:
+        raise PersistenceError(f"unsafe artifact id (empty/not a string): {job_id!r}")
+    if job_id in (".", "..") or "/" in job_id or "\\" in job_id or "\x00" in job_id:
+        raise PersistenceError(f"unsafe artifact id (path traversal): {job_id!r}")
+    if os.path.basename(job_id) != job_id or not _SAFE_ID.fullmatch(job_id):
+        raise PersistenceError(f"unsafe artifact id (disallowed characters): {job_id!r}")
+    return job_id
 
 
 class ArtifactStore:
@@ -31,19 +49,27 @@ class ArtifactStore:
         self._mem: dict = {}
 
     def persist(self, artifact: Artifact) -> Artifact:
-        """Write the artifact descriptor and return a copy carrying its stored_ref."""
+        """Write the artifact descriptor and return a copy carrying its stored_ref.
+
+        The artifact id is sanitized to a single safe path segment (no traversal), and — for file-backed
+        storage — the resolved destination is verified to stay inside the configured root (defense in
+        depth). A provider-controlled id such as '../../outside' is rejected with PersistenceError.
+        """
+        name = _safe_name(artifact.job_id)
         descriptor = {**asdict(artifact), "_persisted_at": time.time()}
         if not self.base_dir:
-            ref = f"mem://vre/{artifact.job_id}"
-            self._mem[artifact.job_id] = descriptor
-            return Artifact(**{**asdict(artifact), "stored_ref": ref})
+            self._mem[name] = descriptor
+            return Artifact(**{**asdict(artifact), "stored_ref": f"mem://vre/{name}"})
         try:
             os.makedirs(self.base_dir, exist_ok=True)
-            path = os.path.join(self.base_dir, f"{artifact.job_id}.json")
+            root = os.path.realpath(self.base_dir)
+            path = os.path.join(root, f"{name}.json")
+            if os.path.commonpath([root, os.path.realpath(path)]) != root:
+                raise PersistenceError(f"artifact path escapes storage root: {artifact.job_id!r}")
             with open(path, "w", encoding="utf-8") as fh:
                 json.dump(descriptor, fh, ensure_ascii=False)
         except OSError as e:
-            raise PersistenceError(f"failed to persist artifact {artifact.job_id}: {e}") from None
+            raise PersistenceError(f"failed to persist artifact {name}: {e}") from None
         return Artifact(**{**asdict(artifact), "stored_ref": f"file://{path}"})
 
     def prune(self, now: Optional[float] = None) -> List[str]:
