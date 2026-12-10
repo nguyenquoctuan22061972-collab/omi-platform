@@ -74,6 +74,7 @@ class PinnedIPTransport:
             last_error = None
             raw = None
             for ip in ips:
+                candidate = None
                 if cancel.is_set():
                     raise ProviderDisabledError("artifact request cancelled during connect")
                 try:
