@@ -130,9 +130,14 @@ class PinnedIPTransport:
             raw.settimeout(self.read_timeout)
             if parsed.scheme == "https":
                 # server_hostname preserves SNI and certificate hostname validation against the URL host.
-                conn_sock = self.ssl_context.wrap_socket(raw, server_hostname=host)
+                # Defer the TLS handshake until the wrapped socket is published to the
+                # cancellation watcher. Otherwise wrap_socket() can block in its implicit
+                # handshake while the watcher still holds the now-detached raw socket.
+                conn_sock = self.ssl_context.wrap_socket(
+                    raw, server_hostname=host, do_handshake_on_connect=False)
                 active["socket"] = conn_sock
                 conn_sock.settimeout(self.read_timeout)
+                conn_sock.do_handshake()
             else:
                 conn_sock = raw
             target = f"{host}:{port}"
