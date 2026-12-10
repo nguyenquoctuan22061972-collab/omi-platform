@@ -70,9 +70,9 @@ class TestPinnedTransport(unittest.TestCase):
         req = PinnedRequestDescriptor(
             method="GET", url="https://cdn.example.com/video.mp4?x=1",
             timeout_seconds=3, pinned_ips=("93.184.216.34",), allow_redirects=False)
-        with patch("vre.transport.socket.socket", return_value=sock) as make_socket, \\
-             patch("vre.transport.select.select", return_value=([], [sock], [])):
-            result = transport(req, threading.Event())
+        with patch("vre.transport.socket.socket", return_value=sock) as make_socket:
+            with patch("vre.transport.select.select", return_value=([], [sock], [])):
+                result = transport(req, threading.Event())
 
         make_socket.assert_called_once_with(socket_module.AF_INET, socket_module.SOCK_STREAM)
         self.assertEqual(sock.address, ("93.184.216.34", 443))
