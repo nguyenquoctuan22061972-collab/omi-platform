@@ -214,3 +214,10 @@ The R4.1 fail-closed contract is now backed by `vre/transport.py::PinnedIPTransp
 - Current head requires a fresh CI run and review of its VRE test step. No local test execution is claimed from the GitHub file-editing session.
 - Security is **PENDING CTO RE-REVIEW**, not accepted yet. The tests use fake sockets/TLS context to verify routing arguments and SNI handoff; they do not perform an external TLS handshake or prove the remote certificate chain against a live endpoint.
 - Live fetch/render, credentials, paid usage, production deployment, merge, and Go-Live remain prohibited under the current approval. Cost USD 0.
+
+
+## Revision R4.3 — cancellation-safe TLS handshake ordering (verification pending)
+
+Code review of R4.2 found that Python's default `wrap_socket()` performs the TLS handshake before returning. During that interval the cancellation watcher still referenced the pre-wrap raw socket, which may be detached by the SSL wrapper; therefore cancellation during the implicit handshake was not proven to close the active TLS socket.
+
+The transport now requests `do_handshake_on_connect=False`, publishes the wrapped TLS socket to the cancellation watcher, applies the read timeout, and then explicitly calls `do_handshake()`. The transport test asserts deferred handshake mode. This is an additive hardening change; it has **not** yet been validated by CI on the resulting branch head. Security remains PENDING until fresh CI and review pass. Fake TLS tests do not prove a live certificate-chain handshake. No live fetch/render, paid use, deploy, merge, or Go-Live; USD 0.
