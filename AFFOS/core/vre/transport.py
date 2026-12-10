@@ -10,6 +10,7 @@ import http.client
 import socket
 import ssl
 import threading
+import time
 from urllib.parse import urlsplit
 
 from .client import RawHttpResponse
@@ -66,6 +67,7 @@ class PinnedIPTransport:
 
         watcher = threading.Thread(target=abort_on_cancel, daemon=True)
         watcher.start()
+        deadline = time.monotonic() + float(request.timeout_seconds)
         try:
             # Try only addresses already vetted by netsec.assert_fetchable. Never resolve host here.
             last_error = None
@@ -106,17 +108,21 @@ class PinnedIPTransport:
             while True:
                 if cancel.is_set():
                     raise ProviderDisabledError("artifact request cancelled while reading")
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("artifact response timed out")
                 try:
                     part = conn_sock.recv(65536)
                 except socket.timeout:
                     if cancel.is_set():
                         raise ProviderDisabledError("artifact request cancelled while reading")
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("artifact response timed out")
                     continue
                 if not part:
                     break
                 total += len(part)
                 # Header + payload cap; caller applies a stricter body-only cap after parsing.
-                if total > request.timeout_seconds * 0 + 55 * 1024 * 1024:
+                if total > 55 * 1024 * 1024:
                     raise ValidationError("HTTP response exceeds transport safety ceiling")
                 chunks.append(part)
             raw_response = b"".join(chunks)
