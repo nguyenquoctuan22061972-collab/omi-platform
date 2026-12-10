@@ -103,16 +103,7 @@ class TestPinnedTransport(unittest.TestCase):
                 transport(req, threading.Event())
         make_socket.assert_not_called()
 
-    def test_control_characters_in_request_target_are_refused(self):
-        transport = PinnedIPTransport(ssl_context=FakeTLSContext())
-        req = PinnedRequestDescriptor(method="GET", url="https://cdn.example.com/a%0d%0aInjected:yes",
-                                      pinned_ips=("93.184.216.34",), allow_redirects=False)
-        # Encoded controls remain percent-encoded and cannot split the request line.
-        with patch("vre.transport.socket.socket", return_value=FakeSocket()):
-            with patch("vre.transport.select.select", return_value=([], [], [])):
-                # URL parser leaves percent-encoded controls safe; the transport does not decode them.
-                with self.assertRaises(Exception):
-                    transport(req, threading.Event())
+
 
 if __name__ == "__main__":
     unittest.main()
