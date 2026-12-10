@@ -32,9 +32,9 @@ def _looks_like_video(data: bytes) -> bool:
         return False
     if data[4:8] == b"ftyp":
         return True
-    if data[:4] == b"\\x1aE\\xdf\\xa3":
+    if data[:4] == b"\x1aE\xdf\xa3":
         return True
-    if data[:1] == b"\\x47":
+    if data[:1] == b"\x47":
         return True
     return False
 
