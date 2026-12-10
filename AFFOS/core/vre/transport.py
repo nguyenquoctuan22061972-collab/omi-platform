@@ -6,7 +6,9 @@ Cancellation closes the active socket from a watcher thread.
 """
 from __future__ import annotations
 
-import http.client
+import errno
+import ipaddress
+import select
 import socket
 import ssl
 import threading
@@ -46,7 +48,6 @@ class PinnedIPTransport:
         path = parsed.path or "/"
         if parsed.query:
             path += "?" + parsed.query
-        connection = None
         active = {"socket": None}
         finished = threading.Event()
 
@@ -76,11 +77,44 @@ class PinnedIPTransport:
                 if cancel.is_set():
                     raise ProviderDisabledError("artifact request cancelled during connect")
                 try:
-                    raw = socket.create_connection((ip, port), timeout=self.connect_timeout)
-                    active["socket"] = raw
+                    address = ipaddress.ip_address(ip)
+                    family = socket.AF_INET6 if address.version == 6 else socket.AF_INET
+                    candidate = socket.socket(family, socket.SOCK_STREAM)
+                    candidate.setblocking(False)
+                    active["socket"] = candidate
+                    sockaddr = (ip, port, 0, 0) if family == socket.AF_INET6 else (ip, port)
+                    result = candidate.connect_ex(sockaddr)
+                    if result not in (0, errno.EINPROGRESS, errno.EWOULDBLOCK, errno.EALREADY, errno.EINTR):
+                        raise OSError(result, "pinned IP connect failed")
+                    connect_deadline = min(deadline, time.monotonic() + self.connect_timeout)
+                    while result != 0:
+                        if cancel.is_set():
+                            raise ProviderDisabledError("artifact request cancelled during connect")
+                        remaining = connect_deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError("pinned IP connect timed out")
+                        _, writable, exceptional = select.select([], [candidate], [candidate],
+                                                                  min(0.05, remaining))
+                        if exceptional:
+                            raise OSError("pinned IP connect failed")
+                        if writable:
+                            result = candidate.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                            if result:
+                                raise OSError(result, "pinned IP connect failed")
+                            break
+                    candidate.setblocking(True)
+                    candidate.settimeout(min(self.read_timeout, max(0.1, deadline - time.monotonic())))
+                    raw = candidate
                     break
-                except OSError as exc:
+                except (OSError, TimeoutError) as exc:
                     last_error = exc
+                    candidate = active.get("socket")
+                    if candidate is not None:
+                        try:
+                            candidate.close()
+                        except OSError:
+                            pass
+                        active["socket"] = None
             if raw is None:
                 raise OSError("could not connect to any vetted IP") from last_error
             raw.settimeout(self.read_timeout)
