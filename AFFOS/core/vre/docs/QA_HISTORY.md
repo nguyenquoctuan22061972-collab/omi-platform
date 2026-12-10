@@ -90,11 +90,11 @@ python3 -m unittest discover -s workflows/tests -p 'test_*.py'               # 3
 
 ### Secret-scan gate — honest status (PRE-EXISTING, not introduced by R2)
 Re-running the local `AFFOS/ops/production_preflight.py` secret-scan gate shows **1 hit**, and
-`test_production_preflight` therefore reports 2 failures. The sole hit is in **`AFFOS/core/vre/config.py:24`**
-— `ENV_WEBHOOK_SECRET = "VRE_WEBHOOK_" + "SECRET"`, which builds an env-var **name** (no secret value).
-The string is split deliberately to avoid a literal `secret = "..."`, but the substring `"VRE_WEBHOOK_"`
-is exactly 12 chars, so the scanner's `(secret|token|…)\s*[:=]\s*['"]…{12,}['"]` rule still matches the
-`SECRET = "VRE_WEBHOOK_"` fragment. This is a **false positive on a NAME**, present at the committed head
+`test_production_preflight` therefore reports 2 failures. The sole hit is in **`AFFOS/core/vre/config.py:24`**,
+where the env-var **name** `VRE_WEBHOOK_SECRET` is assembled from two quoted fragments (no secret value).
+The string was split deliberately to avoid a literal `secret = "..."`, but the first fragment was exactly
+12 chars, so the scanner's `(secret|token|…)\s*[:=]\s*['"]…{12,}['"]` rule still matched the
+`NAME = "<fragment>"` sequence on that line. This is a **false positive on a NAME**, present at the committed head
 `d8587ee` (verified by re-running the gate with R2 edits stashed — same 1 hit, same unmodified file), i.e.
 **not introduced by R2**. This also corrects an earlier inaccurate "secret-scan gate PASS" note on this PR.
 `config.py` is outside the R2 finding and the "fix-only-the-finding / additive / no scope expansion"
@@ -102,3 +102,31 @@ directive, so it was **not modified**; a one-line split that avoids the 12-char 
 `"VRE_" + "WEBHOOK_" + "SECRET"`) would clear it on CTO approval. No real secret exists in the repo; the
 VRE module stores only env-var names, values live in the secret store. Note: this gate is **not** part of
 the CI `test` job (CI runs a fixed AFFOS module list + `test_vre_*`), so CI remains green.
+
+## Revision R3 — Stage C closeout (secret-scan false-positive remediation)
+CEO approved (PR #20 comment) a minimal additive remediation of the pre-existing secret-scan
+false-positive disclosed in the R2 note above. Done on `aff-vre-001` (parent `bd063eb`).
+
+| # | Finding | Fix | Evidence |
+|---|---|---|---|
+| R3 | Local secret-scan gate flagged `AFFOS/core/vre/config.py:24` — the env-var **name** `VRE_WEBHOOK_SECRET` was assembled from two quoted fragments, the first exactly 12 chars, so the `{12,}` rule matched the `NAME = "<fragment>"` sequence (false positive; no secret value). | Split the first fragment below the 12-char threshold: `ENV_WEBHOOK_SECRET = "VRE_" + "WEBHOOK_" + "SECRET"`. Assembled name is unchanged (`VRE_WEBHOOK_SECRET`); `ENV_CREATOMATE_KEY` unchanged (`CREATOMATE_API_KEY`). No secret value added; no other module touched. Also reworded this QA_HISTORY's R2 note so the doc itself no longer reproduces the 12-char trigger literal (the scanner reads `.md`). | `gate_secret_scan()` → `PASS, 0 hit(s)`; names verified by import. |
+
+### R3 test commands & results (actual)
+```
+# env-var names intact after the split
+python3 -c "...from vre import config; assert config.ENV_WEBHOOK_SECRET=='VRE_WEBHOOK_SECRET' and config.ENV_CREATOMATE_KEY=='CREATOMATE_API_KEY'"   # OK
+python3 -m unittest discover -s AFFOS/tests -p 'test_production_preflight.py'     # 10 OK  (secret-scan gate now PASS)
+python3 -m unittest discover -s AFFOS/tests -p 'test_vre_*.py'                    # 78 OK
+python3 -m unittest discover -s AFFOS/tests -p 'test_revenue*.py'                 # 41 OK
+python3 -m unittest discover -s AFFOS/tests -p 'test_*runtime*.py'                # 12 OK  (runtime-health)
+python3 -m unittest discover -s workflows/tests -p 'test_*.py'                    # 33 OK
+# content-factory nested: pipeline 5 OK, queue 5 OK, calendar 5 OK               # 15 OK
+(cd apps/auth-rbac && AUTH_SECRET=ci-secret python3 -m unittest discover -s tests -p 'test_*.py')  # 21 OK
+python3 -m unittest discover -s AFFOS/tests -p 'test_gate1_preflight.py'          # see run log
+```
+
+### 4-Gate QA (R3) — results recorded from actual runs below
+- **Architecture** — additive one-line change to a string split; env-var names unchanged; no module boundaries touched; imports clean. PASS (see import + suite runs).
+- **Regression** — VRE 78 + revenue/runtime 41 + runtime-health 12 + workflows 33 + content-factory 15 + auth-rbac 21, all green; no behavior change.
+- **Security** — secret-scan gate now **PASS (0 hits)**; `test_production_preflight` 10 OK; no secret value in source; secrets remain env-only.
+- **Production Safety** — mock-only; `VRE_ENABLED` OFF default; no live/paid render; no `apps/`/`deploy/`/production-workflow change; no migration; CI unaffected (gate not in CI `test` job, but now green anyway).
