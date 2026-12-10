@@ -171,3 +171,26 @@ python3 AFFOS/ops/production_preflight.py  # Secret scan PASS 0 hits; Postgres F
 - **Vietnamese subtitle/voice accuracy UNVERIFIED** until a measured Stage D POC render.
 - Storage target + retention + reachable webhook URL = prod/operator config. Second provider live deferred.
 - Live renders, credentials, and any spend remain a **separate authorization gate**.
+
+
+## Revision R4.1 — F3 transport-boundary fail-closed correction (code-prep only)
+
+CTO review found that R4 called `assert_fetchable()` but discarded the returned IP set; the injected
+transport could therefore resolve the original hostname again. R4's earlier statement that this proved
+DNS-rebinding protection was too strong and is superseded by this correction.
+
+| Change | Implementation | Evidence / limitation |
+|---|---|---|
+| Pin verified DNS answer into request | `download_artifact()` now passes the exact vetted IP tuple as `PinnedRequestDescriptor.pinned_ips`; original URL hostname remains intact for Host/TLS SNI. | Unit test verifies the vetted tuple reaches the transport. This is a transport contract, not proof of socket behavior. |
+| Fail closed on unsafe transport | Requires explicit `supports_pinned_ip=True` and `redirects_disabled=True`, in addition to cancellable transport. | Unit tests reject transports lacking either capability. An operator-supplied transport must truthfully implement these guarantees. |
+| Redirect handling | Redirects are disabled by request contract and every 3xx response is rejected; no automatic redirect is followed. | Unit test rejects 302. There is no redirect-following code path to bypass revalidation. |
+
+### Security disposition — NOT ACCEPTED / live fetch remains blocked
+
+The repository still contains no concrete socket-level HTTP transport implementing IP pinning while
+preserving TLS SNI/Host validation. The tests prove that the transfer layer supplies the pinned IPs and
+refuses transports that do not declare the required capabilities; they do **not** prove that a real socket
+connects only to a pinned address. No transport-level DNS-change/connect test has been run. Therefore
+F3 is only partially remediated: **Security remains NOT ACCEPTED**, and no live artifact fetch, render,
+paid usage, production deploy, merge, or Go-Live is authorized. Next required work is a concrete,
+auditable pinned-IP transport plus tests proving socket destination pinning and TLS hostname validation.
