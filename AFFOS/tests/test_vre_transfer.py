@@ -105,7 +105,30 @@ class TestTransfer(unittest.TestCase):
             with open(path, "rb") as fh:
                 self.assertEqual(fh.read(), _MP4)
 
-    def test_traversal_id_rejected_by_store(self):
+
+    def test_verified_ip_is_passed_to_transport_and_redirects_disabled(self):
+        transport = _BytesTransport()
+        download_artifact("https://cdn.example.com/a.mp4", transport, resolver=_resolver(_PUBLIC))
+        self.assertEqual(transport.request.pinned_ips, ("93.184.216.34",))
+        self.assertFalse(transport.request.allow_redirects)
+
+    def test_redirect_response_is_rejected(self):
+        with self.assertRaises(ValidationError):
+            download_artifact("https://cdn.example.com/a.mp4", _BytesTransport(status=302),
+                              resolver=_resolver(_PUBLIC))
+
+    def test_transport_without_socket_pinning_capability_is_refused(self):
+        transport = _BytesTransport()
+        transport.supports_pinned_ip = False
+        with self.assertRaises(ConfigError):
+            download_artifact("https://cdn.example.com/a.mp4", transport, resolver=_resolver(_PUBLIC))
+
+    def test_transport_without_redirect_disable_capability_is_refused(self):
+        transport = _BytesTransport()
+        transport.redirects_disabled = False
+        with self.assertRaises(ConfigError):
+            download_artifact("https://cdn.example.com/a.mp4", transport, resolver=_resolver(_PUBLIC))
+\n    def test_traversal_id_rejected_by_store(self):
         store = ArtifactStore("")
         with self.assertRaises(PersistenceError):
             download_and_store("https://cdn.example.com/a.mp4", _BytesTransport(), store,
