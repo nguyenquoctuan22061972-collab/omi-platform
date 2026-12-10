@@ -130,3 +130,44 @@ python3 -m unittest discover -s AFFOS/tests -p 'test_gate1_preflight.py'        
 - **Regression** — VRE 78 + revenue/runtime 41 + runtime-health 12 + workflows 33 + content-factory 15 + auth-rbac 21, all green; no behavior change.
 - **Security** — secret-scan gate now **PASS (0 hits)**; `test_production_preflight` 10 OK; no secret value in source; secrets remain env-only.
 - **Production Safety** — mock-only; `VRE_ENABLED` OFF default; no live/paid render; no `apps/`/`deploy/`/production-workflow change; no migration; CI unaffected (gate not in CI `test` job, but now green anyway).
+
+## Revision R4 — Stage D code-prep (CTO's six additive fixes; mock/test-only, USD 0)
+CEO approved **Stage D POC** and the CTO posted the **verified Creatomate wire-contract** + six required
+additive fixes (both via GitHub). User gave the explicit in-session go-ahead ("Do the additive code-prep
+now"). This revision implements those fixes **additively** on `aff-vre-001` (parent `fa19542`). The live path
+stays **inert** (flags OFF, no transport, no credential, no spend); live renders remain a **separate gate**.
+
+| # | CTO fix | Implementation | Evidence |
+|---|---|---|---|
+| F1 | Submit must map OUR fields onto Creatomate's **documented** payload (`variables` → `modifications`), not guess. | New `creatomate_contract.py` (`SUBMIT_FIELD_MAP`, `STATUS_MAP`, `normalize_status()`, `creatomate_endpoints()` for `/v2/renders` POST + `/v2/renders/{id}` GET). `client.submit()` builds body via `_apply_field_map()` (rename only, no coercion), parses `_first()` (unwraps 1-element array), raises on non-empty `errors`, carries `warnings`. | `test_vre_creatomate_contract.py` asserts exact outgoing `body`, URL, Bearer header |
+| F2 | Status GET must parse the documented response and map provider statuses onto our lifecycle. | `client.poll()` (gated, **no cost reservation**), URL-templated via `_build_url()`, status via `_normalize_status()`; `CreatomateProvider._normalize_status()` raises `ValidationError` on unknown status (never silently drops). | poll status-mapping + artifact_url tests |
+| F3 | Resolution-time **SSRF** guard + redirect revalidation on any artifact fetch. | New `netsec.py`: `resolve_public_ips()` (rejects private/loopback/link-local/reserved/multicast; fail-closed on DNS error; rejects if **any** resolved IP is internal — DNS-rebinding), `assert_fetchable()` (static URL gate + resolution), `assert_redirect_allowed()`. Injectable resolver. | `test_vre_netsec.py` (6 tests incl. rebinding + fail-closed) |
+| F4 | Webhook must be **safe/non-mutating** with documented dedup limits. | `webhook.py` already safe non-mutating with `(provider,job_id,status)` dedup, process-local documented (verified this pass; no rewrite needed). | existing `test_vre_webhook.py` |
+| F5 | Artifact copy to AFFOS storage must be path-safe + bounded + content-validated. | New `transfer.py`: `download_artifact()` (inert w/o transport → `ProviderDisabledError`; non-cancellable transport → `ConfigError`; SSRF via `assert_fetchable`; 50 MiB bound; video-magic sniff; requires bytes body) → `download_and_store()` → `ArtifactStore.persist_bytes()` (new; `_safe_name` + realpath containment; mem/file modes). | `test_vre_transfer.py` (10 tests) |
+| F6 | Live cancel must not be faked. | `client.cancel()` raises `ProviderDisabledError` directly ("not a supported Creatomate contract — out of POC scope"): a provider-capability fact independent of the live-ready gate; cancel endpoint intentionally **not** in `creatomate_endpoints()` (UNVERIFIED). | `test_cancel_is_not_faked` |
+
+### R4 test commands & results (actual)
+```
+python3 -m unittest discover -s AFFOS/tests -p 'test_vre_*.py'                    # 105 OK  (was 78; +27)
+#   new: test_vre_creatomate_contract.py 10 · test_vre_netsec.py 6 · test_vre_transfer.py 10 (+1 cancel)
+python3 -m unittest discover -s AFFOS/tests -p 'test_revenue*.py'                 # 41 OK
+python3 -m unittest discover -s AFFOS/tests -p 'test_runtime*.py'                 # 12 OK  (runtime-health)
+python3 -m unittest discover -s workflows/tests -p 'test_*.py'                    # 33 OK
+# content-factory nested: pipeline 5 OK, queue 5 OK, calendar 5 OK               # 15 OK
+(cd apps/auth-rbac && python3 -m unittest discover -s tests -p 'test_*.py')      # 21 OK
+python3 -m unittest discover -s AFFOS/tests -p 'test_production_preflight.py'     # 10 OK
+python3 AFFOS/ops/production_preflight.py  # Secret scan PASS 0 hits; Postgres FAIL (no DATABASE_URL,
+#   external/unauthorized); Tests gate errors=3 = pre-existing ContentPipeline import artifact (baseline)
+```
+
+### 4-Gate QA (R4) — results recorded from actual runs
+- **Architecture** — new module files only (`creatomate_contract.py`, `netsec.py`, `transfer.py`) + additive helpers/methods in `client.py`, `creatomate_adapter.py`, `storage.py`; provider-neutral interface preserved (Creatomate stays the first adapter behind the generic contract); imports clean. PASS.
+- **Regression** — VRE 105 + revenue/runtime 41 + runtime-health 12 + workflows 33 + content-factory 15 + auth-rbac 21, all green; no behavior change to existing tests. PASS.
+- **Security** — secret-scan **PASS (0 hits)** incl. new files; SSRF guard rejects internal resolution + DNS rebinding + fails closed; transfer bounds size + sniffs content + path-safe persist; cancel not faked; secrets env-only. PASS.
+- **Production Safety** — mock-only; `VRE_ENABLED` OFF default; live path inert (no transport/credential/budget); non-cancellable transport refused for live; provider price never invented; no `apps/`/`deploy/`/production-workflow change; no migration. PASS.
+
+### Residual blockers (unchanged — separate gates, not in scope here)
+- Creatomate **live wire-contract** must be verified against **current official docs** before any live/paid call (the `EndpointSpec.verified` flag stays operator-set; cancel intentionally absent).
+- **Vietnamese subtitle/voice accuracy UNVERIFIED** until a measured Stage D POC render.
+- Storage target + retention + reachable webhook URL = prod/operator config. Second provider live deferred.
+- Live renders, credentials, and any spend remain a **separate authorization gate**.

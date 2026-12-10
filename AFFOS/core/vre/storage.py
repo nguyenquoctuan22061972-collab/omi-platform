@@ -72,6 +72,32 @@ class ArtifactStore:
             raise PersistenceError(f"failed to persist artifact {name}: {e}") from None
         return Artifact(**{**asdict(artifact), "stored_ref": f"file://{path}"})
 
+    def persist_bytes(self, artifact: Artifact, data: bytes, *, ext: str = "mp4") -> Artifact:
+        """Write the downloaded artifact BYTES path-safely and return a copy carrying its stored_ref.
+
+        Used by the live transfer path (transfer.download_and_store) to copy a render into AFFOS-controlled
+        storage. The id is sanitized to a single safe segment and the resolved destination is verified to
+        stay inside the configured root. base_dir="" keeps bytes in memory (testable, no filesystem write).
+        """
+        if not isinstance(data, (bytes, bytearray)):
+            raise PersistenceError("artifact bytes must be a bytes object")
+        name = _safe_name(artifact.job_id)
+        safe_ext = _SAFE_ID.fullmatch(ext) and ext or "bin"
+        if not self.base_dir:
+            self._mem[name] = {**asdict(artifact), "_bytes": len(data), "_persisted_at": time.time()}
+            return Artifact(**{**asdict(artifact), "bytes": len(data), "stored_ref": f"mem://vre/{name}.{safe_ext}"})
+        try:
+            os.makedirs(self.base_dir, exist_ok=True)
+            root = os.path.realpath(self.base_dir)
+            path = os.path.join(root, f"{name}.{safe_ext}")
+            if os.path.commonpath([root, os.path.realpath(path)]) != root:
+                raise PersistenceError(f"artifact path escapes storage root: {artifact.job_id!r}")
+            with open(path, "wb") as fh:
+                fh.write(data)
+        except OSError as e:
+            raise PersistenceError(f"failed to persist artifact bytes {name}: {e}") from None
+        return Artifact(**{**asdict(artifact), "bytes": len(data), "stored_ref": f"file://{path}"})
+
     def prune(self, now: Optional[float] = None) -> List[str]:
         """Remove descriptors older than retention_days. Returns the list of pruned job_ids.
 

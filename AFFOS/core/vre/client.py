@@ -67,6 +67,32 @@ def _dig(body: object, dotted: str):
     return cur
 
 
+def _first(body: object):
+    """Creatomate's submit can return a JSON ARRAY of render objects (one per output). Take the first
+    element for id/status parsing; otherwise return the body unchanged."""
+    if isinstance(body, list):
+        return body[0] if body else {}
+    return body
+
+
+def _apply_field_map(normalized: Dict[str, object], field_map: Mapping[str, str]) -> Dict[str, object]:
+    """Rename OUR normalized request keys to the provider's documented field names (EndpointSpec.field_map).
+    Keys with no mapping pass through unchanged. No coercion of values."""
+    out: Dict[str, object] = {}
+    for k, v in normalized.items():
+        out[field_map.get(k, k)] = v
+    return out
+
+
+def _safe_path_token(job_id: str) -> str:
+    """A provider job id interpolated into a URL path must be a single safe segment (no traversal)."""
+    if not isinstance(job_id, str) or not job_id:
+        raise ValidationError(f"job id must be a non-empty string: {job_id!r}")
+    if "/" in job_id or "\\" in job_id or ".." in job_id or "\x00" in job_id or "?" in job_id or "#" in job_id:
+        raise ValidationError(f"unsafe job id for URL path: {job_id!r}")
+    return job_id
+
+
 class LiveRenderClient:
     """A render provider over an injected cancellable transport. Inert unless fully configured.
 
@@ -126,15 +152,32 @@ class LiveRenderClient:
     def _run_attempt(self, invoke, timeout: float) -> RawHttpResponse:
         return self._pool.run(invoke, timeout=timeout, grace=self._cancel_grace)
 
+    def _normalize_status(self, provider_status: object) -> str:
+        """Map a provider status onto our normalized lifecycle state. Base client is provider-neutral and
+        passes the value through; a provider subclass (e.g. CreatomateProvider) overrides this with its
+        documented status map."""
+        return str(provider_status or "")
+
+    def _build_url(self, endpoint, job_id: Optional[str] = None) -> str:
+        path = endpoint.path
+        if job_id is not None:
+            tok = _safe_path_token(job_id)
+            path = path.replace("{id}", tok).replace("{RENDER_ID}", tok)
+        return self.config.base_url.rstrip("/") + "/" + path.lstrip("/")
+
     def submit(self, spec: RenderSpec) -> RenderJob:
         spec = spec.with_key()
         spec.validate()
         self._guard(OP_SUBMIT)
         est = self._estimate_cost()
         endpoint = self.config.endpoints[OP_SUBMIT]
-        url = self.config.base_url.rstrip("/") + "/" + endpoint.path.lstrip("/")
+        url = self._build_url(endpoint)
+        # Build OUR normalized body, then rename keys onto the provider's documented fields (field_map).
+        # For Creatomate: {"variables": ...} -> {"modifications": ...}; template_id is unchanged.
+        body = _apply_field_map({"template_id": spec.template_id, "variables": spec.variables},
+                                endpoint.field_map)
         req = RequestDescriptor(method=endpoint.method, url=url, headers=self._auth_headers(),
-                                body={"template_id": spec.template_id, "variables": spec.variables},
+                                body=body,
                                 timeout_seconds=self.config.rate_limit.timeout_seconds)
 
         def _once() -> RawHttpResponse:
@@ -165,25 +208,60 @@ class LiveRenderClient:
                 raise
 
         resp = run_with_retry(_once, self.config.rate_limit, sleeper=self.sleeper)
-        job_id = _dig(resp.body, endpoint.id_path or "id")
-        status = _dig(resp.body, endpoint.status_path or "status") or contracts.QUEUED
+        obj = _first(resp.body)                       # Creatomate may return a one-element array
+        # Inspect the documented `errors`/`warnings`: a non-empty `errors` means the submission was
+        # rejected by the provider even if the HTTP status was 2xx.
+        errs = _dig(obj, "errors") if isinstance(obj, dict) else None
+        if errs:
+            raise ValidationError(f"provider reported submission errors: {errs!r}")
+        warnings = _dig(obj, "warnings") if isinstance(obj, dict) else None
+        job_id = _dig(obj, endpoint.id_path or "id")
+        raw_status = _dig(obj, endpoint.status_path or "status")
+        status = self._normalize_status(raw_status) if raw_status else contracts.QUEUED
         if not isinstance(job_id, str) or not job_id:
             raise ValidationError(f"submit response missing job id at id_path='{endpoint.id_path}'")
         return RenderJob(job_id=job_id, provider=self.name, status=str(status),
                          idempotency_key=spec.idempotency_key, mode=contracts.LIVE,
                          submitted_at=datetime.now(timezone.utc).isoformat(),
-                         cost_meta={"estimated_usd": est, "is_mock": False})
+                         cost_meta={"estimated_usd": est, "is_mock": False,
+                                    "warnings": warnings} if warnings else
+                                   {"estimated_usd": est, "is_mock": False})
 
-    # poll/fetch/cancel follow the same gated pattern; left as explicit NotImplemented until an operator
-    # supplies the verified poll/fetch/cancel EndpointSpecs and this path is exercised under POC approval.
     def poll(self, job_id: str) -> RenderJob:
+        """GET the render status (documented Creatomate mapping). Gated + inert without a transport; no
+        cost is reserved (a status check is free). Status is normalized via `_normalize_status`."""
         self._guard(contracts.POLL)
-        raise ProviderDisabledError("live poll not exercised — awaiting verified EndpointSpec + POC approval")
+        endpoint = self.config.endpoints[contracts.POLL]
+        url = self._build_url(endpoint, job_id)
+        req = RequestDescriptor(method=endpoint.method or "GET", url=url, headers=self._auth_headers(),
+                                timeout_seconds=self.config.rate_limit.timeout_seconds)
 
+        def _invoke(cancel):
+            return self.transport(req, cancel)
+
+        resp = self._run_attempt(_invoke, req.timeout_seconds)
+        if resp.status >= 400:
+            raise classify_http_status(resp.status)(f"HTTP {resp.status}", status=resp.status)
+        obj = _first(resp.body)
+        raw_status = _dig(obj, endpoint.status_path or "status")
+        status = self._normalize_status(raw_status)
+        returned_id = _dig(obj, endpoint.id_path or "id")
+        artifact_url = _dig(obj, endpoint.url_path or "url")
+        return RenderJob(job_id=str(returned_id or job_id), provider=self.name, status=str(status),
+                         idempotency_key="", mode=contracts.LIVE,
+                         cost_meta={"artifact_url": artifact_url} if artifact_url else {})
+
+    # Artifact fetch is performed by transfer.download_and_store (SSRF-guarded, bounded, path-safe copy
+    # into AFFOS storage); it is gated + inert without a transport.
     def fetch_artifact(self, job_id: str):
         self._guard(contracts.FETCH)
-        raise ProviderDisabledError("live fetch not exercised — awaiting verified EndpointSpec + POC approval")
+        raise ProviderDisabledError(
+            "use transfer.download_and_store with the artifact URL from poll() — direct live fetch is "
+            "performed by the SSRF-guarded transfer path under POC approval")
 
     def cancel(self, job_id: str) -> RenderJob:
-        self._guard(contracts.CANCEL)
-        raise ProviderDisabledError("live cancel not exercised — awaiting verified EndpointSpec + POC approval")
+        # Creatomate exposes no documented cancel contract; we do NOT fake one. Cancel is categorically
+        # unsupported for the live provider (out of POC scope) — a provider-capability fact independent of
+        # the live-ready gate, so we raise ProviderDisabledError directly rather than a ConfigError about an
+        # (intentionally) UNVERIFIED cancel endpoint. We never silently pretend to cancel.
+        raise ProviderDisabledError("live cancel is not a supported Creatomate contract — out of POC scope")
