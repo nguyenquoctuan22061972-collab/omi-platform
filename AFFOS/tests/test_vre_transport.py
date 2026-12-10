@@ -12,15 +12,15 @@ from vre.transfer import PinnedRequestDescriptor
 from vre.transport import PinnedIPTransport
 
 
-_MP4 = b"\\x00\\x00\\x00\\x18ftypmp42" + b"\\x00" * 64
+_MP4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
 
 
 class FakeSocket:
     def __init__(self):
         self.sent = b""
         self.closed = False
-        self.response = (b"HTTP/1.1 200 OK\\r\\nContent-Length: " +
-                         str(len(_MP4)).encode() + b"\\r\\nConnection: close\\r\\n\\r\\n" + _MP4)
+        self.response = (b"HTTP/1.1 200 OK\r\nContent-Length: " +
+                         str(len(_MP4)).encode() + b"\r\nConnection: close\r\n\r\n" + _MP4)
         self.read = False
 
     def settimeout(self, value):
