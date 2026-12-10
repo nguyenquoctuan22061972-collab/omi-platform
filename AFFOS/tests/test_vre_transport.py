@@ -37,6 +37,9 @@ class FakeSocket:
     def getsockopt(self, level, option):
         return 0
 
+    def do_handshake(self):
+        self.handshake_called = True
+
     def sendall(self, data):
         self.sent += data
 
@@ -79,6 +82,7 @@ class TestPinnedTransport(unittest.TestCase):
         self.assertEqual(sock.address, ("93.184.216.34", 443))
         self.assertEqual(tls.server_hostname, "cdn.example.com")
         self.assertFalse(tls.do_handshake_on_connect)
+        self.assertTrue(sock.handshake_called)
         self.assertIn(b"Host: cdn.example.com", sock.sent)
         self.assertIn(b"GET /video.mp4?x=1 HTTP/1.1", sock.sent)
         self.assertEqual(result.status, 200)
