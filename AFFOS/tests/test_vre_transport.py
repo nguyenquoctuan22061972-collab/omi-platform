@@ -57,8 +57,9 @@ class FakeTLSContext:
     def __init__(self):
         self.server_hostname = None
 
-    def wrap_socket(self, sock, server_hostname):
+    def wrap_socket(self, sock, server_hostname, do_handshake_on_connect=True):
         self.server_hostname = server_hostname
+        self.do_handshake_on_connect = do_handshake_on_connect
         return sock
 
 
@@ -77,6 +78,7 @@ class TestPinnedTransport(unittest.TestCase):
         make_socket.assert_called_once_with(socket_module.AF_INET, socket_module.SOCK_STREAM)
         self.assertEqual(sock.address, ("93.184.216.34", 443))
         self.assertEqual(tls.server_hostname, "cdn.example.com")
+        self.assertFalse(tls.do_handshake_on_connect)
         self.assertIn(b"Host: cdn.example.com", sock.sent)
         self.assertIn(b"GET /video.mp4?x=1 HTTP/1.1", sock.sent)
         self.assertEqual(result.status, 200)
