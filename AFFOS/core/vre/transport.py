@@ -101,7 +101,7 @@ class PinnedIPTransport:
                 "Accept: */*",
                 "User-Agent: AFFOS-VRE/1.0",
             ]
-            wire = ("\\r\\n".join(lines) + "\\r\\n\\r\\n").encode("ascii")
+            wire = ("\r\n".join(lines) + "\r\n\r\n").encode("ascii")
             conn_sock.sendall(wire)
             chunks = []
             total = 0
@@ -126,10 +126,10 @@ class PinnedIPTransport:
                     raise ValidationError("HTTP response exceeds transport safety ceiling")
                 chunks.append(part)
             raw_response = b"".join(chunks)
-            head, sep, body = raw_response.partition(b"\\r\\n\\r\\n")
+            head, sep, body = raw_response.partition(b"\r\n\r\n")
             if not sep:
                 raise ValidationError("malformed HTTP response: missing header terminator")
-            header_lines = head.split(b"\\r\\n")
+            header_lines = head.split(b"\r\n")
             try:
                 status = int(header_lines[0].split(b" ", 2)[1])
             except (IndexError, ValueError):
@@ -164,7 +164,7 @@ def _decode_chunked(data: bytes) -> bytes:
     out = bytearray()
     pos = 0
     while True:
-        end = data.find(b"\\r\\n", pos)
+        end = data.find(b"\r\n", pos)
         if end < 0:
             raise ValidationError("malformed chunked response")
         size_text = data[pos:end].split(b";", 1)[0].strip()
@@ -175,7 +175,7 @@ def _decode_chunked(data: bytes) -> bytes:
         pos = end + 2
         if size == 0:
             return bytes(out)
-        if pos + size + 2 > len(data) or data[pos + size:pos + size + 2] != b"\\r\\n":
+        if pos + size + 2 > len(data) or data[pos + size:pos + size + 2] != b"\r\n":
             raise ValidationError("truncated chunked response")
         out.extend(data[pos:pos + size])
         pos += size + 2
