@@ -13,7 +13,7 @@ from vre.errors import ConfigError, PersistenceError, ProviderDisabledError, Val
 from vre.storage import ArtifactStore
 from vre.transfer import download_and_store, download_artifact
 
-_MP4 = b"\\x00\\x00\\x00\\x18ftypmp42" + b"\\x00" * 64
+_MP4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
 _PUBLIC = {"cdn.example.com": ["93.184.216.34"]}
 
 
@@ -85,7 +85,7 @@ class TestTransfer(unittest.TestCase):
     def test_happy_path_returns_bytes(self):
         data = download_artifact("https://cdn.example.com/a.mp4", _BytesTransport(),
                                  resolver=_resolver(_PUBLIC))
-        self.assertEqual(data[:8], b"\\x00\\x00\\x00\\x18ftyp"[:8])
+        self.assertEqual(data[:8], b"\x00\x00\x00\x18ftyp"[:8])
 
     def test_download_and_store_in_memory(self):
         store = ArtifactStore("")
