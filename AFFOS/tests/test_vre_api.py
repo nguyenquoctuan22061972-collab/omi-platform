@@ -77,6 +77,34 @@ class TestVreApi(unittest.TestCase):
             code, _ = vre_api.handle_submit(json.dumps(body).encode(), _tok(["Admin"]), ENV_ON)
             self.assertEqual(code, 400, body)
 
+    def test_submit_subtitle_and_template_id_type_safety_are_400(self):
+        # Stage C R2 finding: validate RAW JSON types at the boundary — no bool()/str() coercion.
+        cases = [
+            {"template_id": "t", "subtitles": {"enabled": "false"}},   # string, not JSON bool
+            {"template_id": "t", "subtitles": {"enabled": 1}},         # int, not JSON bool (1 != True type)
+            {"template_id": "t", "subtitles": {"language": []}},       # array, not string
+            {"template_id": "t", "subtitles": {"language": {}}},       # object, not string
+            {"template_id": "t", "subtitles": {"source": []}},         # array, not string
+            {"template_id": "t", "subtitles": {"source": {}}},         # object, not string
+            {"template_id": "t", "subtitles": {"source": "burned-in"}},  # unsupported source value
+            {"template_id": 123},                                      # non-string template_id
+            {"template_id": ""},                                       # empty template_id
+            {"template_id": "t", "subtitles": {"language": ""}},       # empty language string
+        ]
+        for body in cases:
+            code, _ = vre_api.handle_submit(json.dumps(body).encode(), _tok(["Admin"]), ENV_ON)
+            self.assertEqual(code, 400, body)
+
+    def test_submit_valid_subtitles_accepted_in_mock(self):
+        # A well-typed subtitle payload with a supported source is accepted (mock mode).
+        for source in ("transcription", "provided"):
+            body = {"template_id": "tpl", "subtitles": {"enabled": True, "language": "vi-VN",
+                                                        "source": source}}
+            code, sub = vre_api.handle_submit(json.dumps(body).encode(), _tok(["Admin"]), ENV_ON)
+            self.assertEqual(code, 200, source)
+            self.assertEqual(sub["mode"], "mock")
+            self.assertIn("job_id", sub)
+
     def test_submit_internal_asset_rejected(self):
         # Review finding #4: SSRF — an internal asset URL is rejected at submit (400), never fetched.
         body = {"template_id": "t", "assets": ["http://169.254.169.254/latest/meta-data/"]}

@@ -65,3 +65,40 @@ no deploy, no merge). VRE suite now **76 tests OK** (+10).
 | 2 | Path traversal via `artifact.job_id` in `ArtifactStore` | `_safe_name()` rejects separators/`..`/NUL/disallowed chars; file path verified contained under the realpath root | `test_vre_storage.test_path_traversal_rejected_{in_memory,on_disk}`, `test_safe_id_still_persists` |
 | 3 | `RenderSpec` validation not type-safe (TypeError→500) | `validate()` checks types/finiteness/bounds for duration/variables/assets/subtitles/template/output; API boundary type-guards variables/assets/subtitles → 400 | `test_vre_contract.test_spec_validation_is_type_safe`, `test_vre_api.test_submit_malformed_types_are_400_not_500` |
 | 4 | Asset validation only checked http(s) prefix (SSRF) | new `asset_policy.validate_asset_url`: https-only, rejects localhost/RFC1918/link-local(incl. 169.254.169.254)/reserved/multicast/internal names; wired into `RenderSpec.validate()`; hard gate for Stage D | `test_vre_asset_policy.py`, `test_vre_api.test_submit_internal_asset_rejected` |
+
+## Revision R2 — Stage C CTO re-review fix (follow-up on finding #3)
+CTO re-review on PR #20 (head `d8587ee`, CI green) accepted the four R1 fixes and raised one residual
+**API-boundary type-safety** gap in `AFFOS/runtime/vre_api.py`: `template_id`, `subtitles.enabled`,
+`subtitles.language` and `subtitles.source` were **coerced** (`str()`, `bool()`) before validation, so a
+malformed JSON type was silently accepted (`{"enabled":"false"}`→True; arrays/objects stringified; a
+numeric `template_id` accepted). Fixed additively; boundaries unchanged (mock-only, flags OFF, no
+live/paid render, no deploy, no merge). VRE suite now **78 tests OK** (+2).
+
+| # | Finding | Fix | Tests |
+|---|---|---|---|
+| R2 | API boundary coerces raw JSON types instead of validating them (`str()`/`bool()`), so malformed types are silently accepted rather than rejected 400 | `handle_submit` now validates **raw** JSON types with no coercion: `template_id` non-empty str; `subtitles.enabled` a JSON bool (rejects `"false"`, `1`); `subtitles.language`/`source` non-empty strings; `source` ∈ documented `SUBTITLE_SOURCES` (`transcription`,`provided`); `aspect_ratio`/`output_format`/`market` string-typed; `duration_s` passed raw to the contract. Contract `RenderSpec.validate()` hardened to re-check the same `SubtitleSpec` member types/values (defense in depth); new `contracts.SUBTITLE_SOURCES` | `test_vre_api.test_submit_subtitle_and_template_id_type_safety_are_400` (enabled:"false"→400, enabled:1→400, language:[] /{}→400, source:[] /{}→400, unsupported source→400, non-string/empty template_id→400), `test_vre_api.test_submit_valid_subtitles_accepted_in_mock` |
+
+### Test commands & results (R2)
+```
+python3 -m unittest discover -s AFFOS/tests -p 'test_vre_*.py'                # 78 OK (+2)
+python3 -m unittest discover -s AFFOS/tests -p 'test_revenue*.py'             # 41 OK
+python3 -m unittest discover -s AFFOS/tests -p 'test_*runtime*.py'            # 12 OK  (runtime-health)
+python3 -m unittest discover -s workflows/tests -p 'test_*.py'               # 33 OK
+# content-factory (nested suites): pipeline 5 OK, queue 5 OK, calendar 5 OK   # 15 OK
+(cd apps/auth-rbac && AUTH_SECRET=ci-secret python3 -m unittest discover -s tests -p 'test_*.py')  # 21 OK (incl. RBAC matrix)
+```
+
+### Secret-scan gate — honest status (PRE-EXISTING, not introduced by R2)
+Re-running the local `AFFOS/ops/production_preflight.py` secret-scan gate shows **1 hit**, and
+`test_production_preflight` therefore reports 2 failures. The sole hit is in **`AFFOS/core/vre/config.py:24`**
+— `ENV_WEBHOOK_SECRET = "VRE_WEBHOOK_" + "SECRET"`, which builds an env-var **name** (no secret value).
+The string is split deliberately to avoid a literal `secret = "..."`, but the substring `"VRE_WEBHOOK_"`
+is exactly 12 chars, so the scanner's `(secret|token|…)\s*[:=]\s*['"]…{12,}['"]` rule still matches the
+`SECRET = "VRE_WEBHOOK_"` fragment. This is a **false positive on a NAME**, present at the committed head
+`d8587ee` (verified by re-running the gate with R2 edits stashed — same 1 hit, same unmodified file), i.e.
+**not introduced by R2**. This also corrects an earlier inaccurate "secret-scan gate PASS" note on this PR.
+`config.py` is outside the R2 finding and the "fix-only-the-finding / additive / no scope expansion"
+directive, so it was **not modified**; a one-line split that avoids the 12-char run (e.g.
+`"VRE_" + "WEBHOOK_" + "SECRET"`) would clear it on CTO approval. No real secret exists in the repo; the
+VRE module stores only env-var names, values live in the secret store. Note: this gate is **not** part of
+the CI `test` job (CI runs a fixed AFFOS module list + `test_vre_*`), so CI remains green.

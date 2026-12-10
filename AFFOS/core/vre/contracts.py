@@ -42,6 +42,7 @@ STATES = (QUEUED, RENDERING, SUCCEEDED, FAILED, CANCELLED)
 TERMINAL_STATES = (SUCCEEDED, FAILED, CANCELLED)
 
 ASPECT_RATIOS = ("9:16", "16:9", "1:1", "4:5")
+SUBTITLE_SOURCES = ("transcription", "provided")
 
 
 @dataclass(frozen=True)
@@ -100,6 +101,15 @@ class RenderSpec:
             raise ValidationError("assets must be a list")
         if not isinstance(self.subtitles, SubtitleSpec):
             raise ValidationError("subtitles must be a SubtitleSpec")
+        st = self.subtitles
+        if not isinstance(st.enabled, bool):
+            raise ValidationError("subtitles.enabled must be a boolean")
+        if not isinstance(st.language, str) or not st.language:
+            raise ValidationError("subtitles.language must be a non-empty string")
+        if not isinstance(st.source, str) or st.source not in SUBTITLE_SOURCES:
+            raise ValidationError(f"subtitles.source must be one of {list(SUBTITLE_SOURCES)}")
+        if st.provided_text is not None and not isinstance(st.provided_text, str):
+            raise ValidationError("subtitles.provided_text must be a string")
         if not isinstance(self.output_format, str) or not self.output_format:
             raise ValidationError("output_format must be a non-empty string")
         for url in self.assets:

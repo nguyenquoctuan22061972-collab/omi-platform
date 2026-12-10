@@ -109,15 +109,20 @@ def handle_submit(raw_body: bytes, headers, env=None, *, store=None, verify=None
         return e.code, {"error": e.message}
     if not _enabled(env):
         return _disabled()
-    from vre.contracts import RenderSpec, SubtitleSpec
+    from vre.contracts import RenderSpec, SubtitleSpec, SUBTITLE_SOURCES
     from vre.errors import RenderError
     try:
         body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
     except (ValueError, UnicodeDecodeError):
         return 400, {"error": "invalid JSON body"}
-    if not isinstance(body, dict) or not body.get("template_id"):
-        return 400, {"error": "template_id is required"}
-    # Type-guard the request shape at the boundary so a malformed body is 400, never 500.
+    if not isinstance(body, dict):
+        return 400, {"error": "request body must be a JSON object"}
+    # Validate the RAW JSON field types/values at the boundary — no truthiness/string coercion, so a
+    # malformed type (e.g. {"enabled":"false"} or a numeric template_id) is rejected with 400, not
+    # silently accepted. The frozen contract's validate() re-checks the same invariants (defense in depth).
+    template_id = body.get("template_id")
+    if not isinstance(template_id, str) or not template_id:
+        return 400, {"error": "template_id is required (non-empty string)"}
     variables = body.get("variables")
     if variables is None:
         variables = {}
@@ -128,22 +133,47 @@ def handle_submit(raw_body: bytes, headers, env=None, *, store=None, verify=None
         assets = []
     if not isinstance(assets, list):
         return 400, {"error": "assets must be a list"}
+    aspect_ratio = body.get("aspect_ratio")
+    if aspect_ratio is None:
+        aspect_ratio = "9:16"
+    elif not isinstance(aspect_ratio, str):
+        return 400, {"error": "aspect_ratio must be a string"}
+    output_format = body.get("output_format")
+    if output_format is None:
+        output_format = "mp4"
+    elif not isinstance(output_format, str) or not output_format:
+        return 400, {"error": "output_format must be a non-empty string"}
+    market = body.get("market")
+    if market is None:
+        market = env.get("VRE_MARKET") or _MARKET_DEFAULT
+    elif not isinstance(market, str) or not market:
+        return 400, {"error": "market must be a non-empty string"}
+    # duration_s is passed through raw; the contract validate() enforces number/finite/bounds -> 400.
     sub = body.get("subtitles")
     if sub is None:
         sub = {}
     if not isinstance(sub, dict):
         return 400, {"error": "subtitles must be an object"}
+    sub_enabled = sub.get("enabled", False)
+    if not isinstance(sub_enabled, bool):
+        return 400, {"error": "subtitles.enabled must be a boolean"}
+    sub_language = sub.get("language", "vi-VN")
+    if not isinstance(sub_language, str) or not sub_language:
+        return 400, {"error": "subtitles.language must be a non-empty string"}
+    sub_source = sub.get("source", "transcription")
+    if not isinstance(sub_source, str):
+        return 400, {"error": "subtitles.source must be a string"}
+    if sub_source not in SUBTITLE_SOURCES:
+        return 400, {"error": f"subtitles.source must be one of {list(SUBTITLE_SOURCES)}"}
     spec = RenderSpec(
-        template_id=str(body["template_id"]),
+        template_id=template_id,
         variables=variables,
-        aspect_ratio=str(body.get("aspect_ratio") or "9:16"),
+        aspect_ratio=aspect_ratio,
         duration_s=body.get("duration_s"),
         assets=assets,
-        subtitles=SubtitleSpec(enabled=bool(sub.get("enabled", False)),
-                               language=str(sub.get("language") or "vi-VN"),
-                               source=str(sub.get("source") or "transcription")),
-        output_format=str(body.get("output_format") or "mp4"),
-        market=str(body.get("market") or env.get("VRE_MARKET") or _MARKET_DEFAULT))
+        subtitles=SubtitleSpec(enabled=sub_enabled, language=sub_language, source=sub_source),
+        output_format=output_format,
+        market=market)
     execution_id = "vrx_" + uuid.uuid4().hex[:16]
     adapter = _mock_adapter(env)
     try:
