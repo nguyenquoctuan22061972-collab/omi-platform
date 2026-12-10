@@ -14,7 +14,9 @@ ROLES: List[str] = ["Admin", "Manager", "Operator", "Viewer"]
 ROLE_PERMISSIONS: Dict[str, Set[str]] = {
     "Viewer": {"contact:read"},
     "Operator": {"contact:read", "contact:write", "pipeline:write"},
-    "Manager": {"contact:read", "contact:write", "pipeline:write", "audit:read", "revenue:read"},
+    "Manager": {"contact:read", "contact:write", "pipeline:write", "audit:read", "revenue:read",
+                # AFFOS-VRE-001 (D-2): read-only VRE access for Manager.
+                "vre:read"},
     "Admin": {
         "contact:read",
         "contact:write",
@@ -24,6 +26,9 @@ ROLE_PERMISSIONS: Dict[str, Set[str]] = {
         "revenue:read",
         "revenue:ingest",
         "revenue:approve",
+        # AFFOS-VRE-001 (D-2): Admin may read and submit renders.
+        "vre:read",
+        "vre:write",
     },
 }
 

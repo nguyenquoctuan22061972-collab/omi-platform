@@ -41,6 +41,9 @@ jobs:
           AFFOS.tests.test_pilot_metering AFFOS.tests.test_baseline_runner
           AFFOS.tests.test_provider_runner -v
 
+      - name: Test — AFFOS VRE Module (AFFOS-VRE-001)
+        run: python -m unittest discover -s AFFOS/tests -p 'test_vre_*.py' -v
+
       - name: Test — Frontend Dashboard (PRD-004)
         working-directory: apps/dashboard
         run: python -m unittest discover -s tests -p 'test_*.py' -v
