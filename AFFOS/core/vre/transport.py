@@ -1,0 +1,175 @@
+"""Pinned-IP HTTP transport for VRE artifact downloads.
+
+Uses the vetted IP as the TCP destination while retaining the URL hostname for TLS SNI,
+certificate hostname verification, and the HTTP Host header. No proxy or redirect handling.
+Cancellation closes the active socket from a watcher thread.
+"""
+from __future__ import annotations
+
+import http.client
+import socket
+import ssl
+import threading
+from urllib.parse import urlsplit
+
+from .client import RawHttpResponse
+from .errors import ConfigError, ProviderDisabledError, ValidationError
+
+
+class PinnedIPTransport:
+    cancellable = True
+    supports_pinned_ip = True
+    redirects_disabled = True
+
+    def __init__(self, *, ssl_context=None, connect_timeout: float = 10.0,
+                 read_timeout: float = 2.0):
+        self.ssl_context = ssl_context or ssl.create_default_context()
+        self.connect_timeout = connect_timeout
+        self.read_timeout = read_timeout
+
+    def __call__(self, request, cancel) -> RawHttpResponse:
+        if cancel is None or cancel.is_set():
+            raise ProviderDisabledError("artifact request cancelled before connect")
+        parsed = urlsplit(request.url)
+        if parsed.scheme not in ("https", "http") or not parsed.hostname:
+            raise ValidationError("pinned transport accepts only absolute HTTP(S) URLs")
+        if parsed.username or parsed.password:
+            raise ValidationError("userinfo in artifact URL is refused")
+        if getattr(request, "allow_redirects", True) is not False:
+            raise ConfigError("redirects must be explicitly disabled")
+        ips = tuple(getattr(request, "pinned_ips", ()))
+        if not ips:
+            raise ConfigError("request has no vetted pinned IP destination")
+        host = parsed.hostname
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        path = parsed.path or "/"
+        if parsed.query:
+            path += "?" + parsed.query
+        connection = None
+        active = {"socket": None}
+        finished = threading.Event()
+
+        def abort_on_cancel():
+            while not finished.is_set():
+                if cancel.wait(0.05):
+                    sock = active.get("socket")
+                    if sock is not None:
+                        try:
+                            sock.shutdown(socket.SHUT_RDWR)
+                        except OSError:
+                            pass
+                        try:
+                            sock.close()
+                        except OSError:
+                            pass
+                    return
+
+        watcher = threading.Thread(target=abort_on_cancel, daemon=True)
+        watcher.start()
+        try:
+            # Try only addresses already vetted by netsec.assert_fetchable. Never resolve host here.
+            last_error = None
+            raw = None
+            for ip in ips:
+                if cancel.is_set():
+                    raise ProviderDisabledError("artifact request cancelled during connect")
+                try:
+                    raw = socket.create_connection((ip, port), timeout=self.connect_timeout)
+                    active["socket"] = raw
+                    break
+                except OSError as exc:
+                    last_error = exc
+            if raw is None:
+                raise OSError("could not connect to any vetted IP") from last_error
+            raw.settimeout(self.read_timeout)
+            if parsed.scheme == "https":
+                # server_hostname preserves SNI and certificate hostname validation against the URL host.
+                conn_sock = self.ssl_context.wrap_socket(raw, server_hostname=host)
+                active["socket"] = conn_sock
+                conn_sock.settimeout(self.read_timeout)
+            else:
+                conn_sock = raw
+            target = f"{host}:{port}"
+            if (parsed.scheme == "https" and port == 443) or (parsed.scheme == "http" and port == 80):
+                target = host
+            lines = [
+                f"GET {path} HTTP/1.1",
+                f"Host: {target}",
+                "Connection: close",
+                "Accept: */*",
+                "User-Agent: AFFOS-VRE/1.0",
+            ]
+            wire = ("\\r\\n".join(lines) + "\\r\\n\\r\\n").encode("ascii")
+            conn_sock.sendall(wire)
+            chunks = []
+            total = 0
+            while True:
+                if cancel.is_set():
+                    raise ProviderDisabledError("artifact request cancelled while reading")
+                try:
+                    part = conn_sock.recv(65536)
+                except socket.timeout:
+                    if cancel.is_set():
+                        raise ProviderDisabledError("artifact request cancelled while reading")
+                    continue
+                if not part:
+                    break
+                total += len(part)
+                # Header + payload cap; caller applies a stricter body-only cap after parsing.
+                if total > request.timeout_seconds * 0 + 55 * 1024 * 1024:
+                    raise ValidationError("HTTP response exceeds transport safety ceiling")
+                chunks.append(part)
+            raw_response = b"".join(chunks)
+            head, sep, body = raw_response.partition(b"\\r\\n\\r\\n")
+            if not sep:
+                raise ValidationError("malformed HTTP response: missing header terminator")
+            header_lines = head.split(b"\\r\\n")
+            try:
+                status = int(header_lines[0].split(b" ", 2)[1])
+            except (IndexError, ValueError):
+                raise ValidationError("malformed HTTP status line") from None
+            headers = {}
+            for line in header_lines[1:]:
+                if b":" in line:
+                    k, v = line.split(b":", 1)
+                    headers[k.strip().lower()] = v.strip().lower()
+            if b"transfer-encoding" in headers and b"chunked" in headers[b"transfer-encoding"]:
+                body = _decode_chunked(body)
+            length = headers.get(b"content-length")
+            if length is not None:
+                try:
+                    expected = int(length)
+                except ValueError:
+                    raise ValidationError("invalid Content-Length") from None
+                if expected < 0 or len(body) != expected:
+                    raise ValidationError("truncated or inconsistent HTTP body")
+            return RawHttpResponse(status=status, body=body)
+        finally:
+            finished.set()
+            sock = active.get("socket")
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+
+
+def _decode_chunked(data: bytes) -> bytes:
+    out = bytearray()
+    pos = 0
+    while True:
+        end = data.find(b"\\r\\n", pos)
+        if end < 0:
+            raise ValidationError("malformed chunked response")
+        size_text = data[pos:end].split(b";", 1)[0].strip()
+        try:
+            size = int(size_text, 16)
+        except ValueError:
+            raise ValidationError("invalid chunk size") from None
+        pos = end + 2
+        if size == 0:
+            return bytes(out)
+        if pos + size + 2 > len(data) or data[pos + size:pos + size + 2] != b"\\r\\n":
+            raise ValidationError("truncated chunked response")
+        out.extend(data[pos:pos + size])
+        pos += size + 2
