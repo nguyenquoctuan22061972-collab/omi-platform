@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 from .client import RawHttpResponse
 from .errors import ConfigError, ProviderDisabledError, ValidationError
+from .asset_policy import _ip_is_blocked
 
 
 class PinnedIPTransport:
@@ -43,11 +44,19 @@ class PinnedIPTransport:
         ips = tuple(getattr(request, "pinned_ips", ()))
         if not ips:
             raise ConfigError("request has no vetted pinned IP destination")
+        for ip_text in ips:
+            try:
+                if _ip_is_blocked(ipaddress.ip_address(ip_text)):
+                    raise ValidationError("pinned destination is not a public IP")
+            except ValueError:
+                raise ValidationError("pinned destination is not a valid IP address") from None
         host = parsed.hostname
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
         path = parsed.path or "/"
         if parsed.query:
             path += "?" + parsed.query
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
+            raise ValidationError("control characters in artifact request target are refused")
         active = {"socket": None}
         finished = threading.Event()
 
