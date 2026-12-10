@@ -4,6 +4,7 @@ import sys
 import threading
 import unittest
 from unittest.mock import patch
+import socket as socket_module
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(ROOT, "core"))
@@ -25,6 +26,16 @@ class FakeSocket:
 
     def settimeout(self, value):
         self.timeout = value
+
+    def setblocking(self, value):
+        self.blocking = value
+
+    def connect_ex(self, address):
+        self.address = address
+        return 0
+
+    def getsockopt(self, level, option):
+        return 0
 
     def sendall(self, data):
         self.sent += data
@@ -59,10 +70,12 @@ class TestPinnedTransport(unittest.TestCase):
         req = PinnedRequestDescriptor(
             method="GET", url="https://cdn.example.com/video.mp4?x=1",
             timeout_seconds=3, pinned_ips=("93.184.216.34",), allow_redirects=False)
-        with patch("vre.transport.socket.create_connection", return_value=sock) as connect:
+        with patch("vre.transport.socket.socket", return_value=sock) as make_socket, \\
+             patch("vre.transport.select.select", return_value=([], [sock], [])):
             result = transport(req, threading.Event())
 
-        connect.assert_called_once_with(("93.184.216.34", 443), timeout=10.0)
+        make_socket.assert_called_once_with(socket_module.AF_INET, socket_module.SOCK_STREAM)
+        self.assertEqual(sock.address, ("93.184.216.34", 443))
         self.assertEqual(tls.server_hostname, "cdn.example.com")
         self.assertIn(b"Host: cdn.example.com", sock.sent)
         self.assertIn(b"GET /video.mp4?x=1 HTTP/1.1", sock.sent)
@@ -75,10 +88,10 @@ class TestPinnedTransport(unittest.TestCase):
                                       pinned_ips=("93.184.216.34",), allow_redirects=False)
         cancel = threading.Event()
         cancel.set()
-        with patch("vre.transport.socket.create_connection") as connect:
+        with patch("vre.transport.socket.socket") as make_socket:
             with self.assertRaises(Exception):
                 transport(req, cancel)
-        connect.assert_not_called()
+        make_socket.assert_not_called()
 
 
 if __name__ == "__main__":
