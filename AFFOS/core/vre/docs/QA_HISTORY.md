@@ -194,3 +194,23 @@ connects only to a pinned address. No transport-level DNS-change/connect test ha
 F3 is only partially remediated: **Security remains NOT ACCEPTED**, and no live artifact fetch, render,
 paid usage, production deploy, merge, or Go-Live is authorized. Next required work is a concrete,
 auditable pinned-IP transport plus tests proving socket destination pinning and TLS hostname validation.
+
+
+## Revision R4.2 — concrete pinned-IP transport added (verification pending)
+
+The R4.1 fail-closed contract is now backed by `vre/transport.py::PinnedIPTransport`:
+- Uses nonblocking `socket.connect_ex()` to connect directly to one of the vetted numeric IPs; it does not resolve the URL hostname for the TCP destination.
+- For HTTPS, wraps that connected socket with the default validating SSL context and `server_hostname=URL hostname`, preserving SNI and certificate hostname verification. The HTTP Host header also uses the URL hostname.
+- Does not follow redirects; 3xx is rejected by `transfer.download_artifact()`.
+- Polls cancellation during connect/read and closes the active socket from a cancellation watcher; connection/read deadlines and a bounded response ceiling are applied.
+- Defensively rejects non-public pinned IPs even if the transport is invoked outside the normal transfer wrapper.
+
+### Tests added
+- `test_vre_transport.py` asserts the TCP socket receives the exact vetted IP, TLS SNI receives the original hostname, Host header and request target are correct, cancellation before connect does not open a socket, and private pinned IPs are rejected.
+- `test_vre_transfer.py` covers the pin handoff, no-redirect contract, internal DNS answers, redirect refusal, and storage safety.
+
+### Evidence status
+- A prior CI run on commit `10fbc810` completed both `test` and `build-images` successfully. That run predates the final nonblocking socket transport and final transport-test edits; it is **not evidence for this R4.2 head**.
+- Current head requires a fresh CI run and review of its VRE test step. No local test execution is claimed from the GitHub file-editing session.
+- Security is **PENDING CTO RE-REVIEW**, not accepted yet. The tests use fake sockets/TLS context to verify routing arguments and SNI handoff; they do not perform an external TLS handshake or prove the remote certificate chain against a live endpoint.
+- Live fetch/render, credentials, paid usage, production deployment, merge, and Go-Live remain prohibited under the current approval. Cost USD 0.
