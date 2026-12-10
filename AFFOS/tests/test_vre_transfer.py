@@ -1,9 +1,4 @@
-"""QA — AFFOS-VRE-001 Stage D: secure artifact transfer (download -> AFFOS storage). Offline, no network.
-
-Proves the copy-to-AFFOS-storage path is inert without a transport, refuses a non-cancellable transport,
-applies the resolution-time SSRF guard, bounds size, content-validates the body (video magic), rejects a
-path-traversal id, and persists bytes path-safely (in-memory and on-disk). All via fakes; no real fetch.
-"""
+"""Offline QA for VRE artifact transfer. No external network or credentials."""
 import os
 import sys
 import tempfile
@@ -12,14 +7,13 @@ import unittest
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(ROOT, "core"))
 
-from vre.client import RawHttpResponse  # noqa: E402
-from vre.contracts import Artifact  # noqa: E402
-from vre.errors import ConfigError, PersistenceError, ProviderDisabledError, ValidationError  # noqa: E402
-from vre.storage import ArtifactStore  # noqa: E402
-from vre.transfer import download_and_store, download_artifact  # noqa: E402
+from vre.client import RawHttpResponse
+from vre.contracts import Artifact
+from vre.errors import ConfigError, PersistenceError, ProviderDisabledError, ValidationError
+from vre.storage import ArtifactStore
+from vre.transfer import download_and_store, download_artifact
 
-# 16-byte ISO-BMFF ('....ftyp....') header + payload -> passes the video magic sniff.
-_MP4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
+_MP4 = b"\\x00\\x00\\x00\\x18ftypmp42" + b"\\x00" * 64
 _PUBLIC = {"cdn.example.com": ["93.184.216.34"]}
 
 
@@ -33,16 +27,22 @@ def _resolver(mapping):
 
 class _BytesTransport:
     cancellable = True
+    supports_pinned_ip = True
+    redirects_disabled = True
 
     def __init__(self, status=200, body=_MP4):
         self.status, self.body = status, body
+        self.request = None
 
     def __call__(self, request, cancel):
+        self.request = request
         return RawHttpResponse(status=self.status, body=self.body)
 
 
 class _NonCancellable:
     cancellable = False
+    supports_pinned_ip = True
+    redirects_disabled = True
 
     def __call__(self, request, cancel):
         return RawHttpResponse(status=200, body=_MP4)
@@ -69,7 +69,7 @@ class TestTransfer(unittest.TestCase):
 
     def test_oversize_refused(self):
         with self.assertRaises(ValidationError):
-            download_artifact("https://cdn.example.com/a.mp4", _BytesTransport(body=_MP4),
+            download_artifact("https://cdn.example.com/a.mp4", _BytesTransport(),
                               resolver=_resolver(_PUBLIC), max_bytes=8)
 
     def test_non_video_content_refused(self):
@@ -85,10 +85,10 @@ class TestTransfer(unittest.TestCase):
     def test_happy_path_returns_bytes(self):
         data = download_artifact("https://cdn.example.com/a.mp4", _BytesTransport(),
                                  resolver=_resolver(_PUBLIC))
-        self.assertEqual(data[:8], b"\x00\x00\x00\x18ftyp"[:8])
+        self.assertEqual(data[:8], b"\\x00\\x00\\x00\\x18ftyp"[:8])
 
     def test_download_and_store_in_memory(self):
-        store = ArtifactStore("")           # in-memory
+        store = ArtifactStore("")
         stored = download_and_store("https://cdn.example.com/a.mp4", _BytesTransport(), store, _art(),
                                     resolver=_resolver(_PUBLIC))
         self.assertTrue(stored.stored_ref.startswith("mem://vre/re_1"))
@@ -104,7 +104,6 @@ class TestTransfer(unittest.TestCase):
             self.assertEqual(os.path.realpath(os.path.dirname(path)), os.path.realpath(d))
             with open(path, "rb") as fh:
                 self.assertEqual(fh.read(), _MP4)
-
 
     def test_verified_ip_is_passed_to_transport_and_redirects_disabled(self):
         transport = _BytesTransport()
@@ -128,7 +127,8 @@ class TestTransfer(unittest.TestCase):
         transport.redirects_disabled = False
         with self.assertRaises(ConfigError):
             download_artifact("https://cdn.example.com/a.mp4", transport, resolver=_resolver(_PUBLIC))
-\n    def test_traversal_id_rejected_by_store(self):
+
+    def test_traversal_id_rejected_by_store(self):
         store = ArtifactStore("")
         with self.assertRaises(PersistenceError):
             download_and_store("https://cdn.example.com/a.mp4", _BytesTransport(), store,
