@@ -255,8 +255,10 @@ class TestContentFactoryAPI(unittest.TestCase):
         def submit(raw, headers, env, *, store=None):
             observed["env"] = dict(env)
             observed["body"] = json.loads(raw.decode())
+            observed["authorization"] = headers.get("Authorization")
             return 200, {"status": "ok", "mode": "mock", "job_id": "vre-job-001", "state": "queued"}
         def status(query, headers, env, *, store=None):
+            observed["status_authorization"] = headers.get("Authorization")
             return 200, {"status": "ok", "mode": "mock", "job_id": query["job_id"],
                          "state": "succeeded", "artifact": {"is_mock": True}}
         fake.handle_submit = submit
@@ -274,6 +276,7 @@ class TestContentFactoryAPI(unittest.TestCase):
             self.assertEqual(code, 200)
             self.assertEqual(response["mode"], "mock")
             self.assertEqual(response["data"]["render"]["job_id"], "vre-job-001")
+            self.assertEqual(observed["authorization"], headers["Authorization"])
             self.assertNotIn("VRE_LIVE", observed["env"])
             self.assertEqual(observed["env"]["VRE_BUDGET_USD"], "0")
             self.assertNotIn("VRE_COST_PER_RENDER_USD", observed["env"])
@@ -282,6 +285,7 @@ class TestContentFactoryAPI(unittest.TestCase):
                 b"", headers, env, self.store)
             self.assertEqual(code, 200)
             self.assertEqual(polled["data"]["render_status"]["state"], "succeeded")
+            self.assertEqual(observed["status_authorization"], headers["Authorization"])
             self.assertTrue(polled["data"]["render_status"]["artifact"]["is_mock"])
         finally:
             if old is None:
