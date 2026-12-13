@@ -195,8 +195,18 @@ def handle_request(method: str, path: str, raw_body: bytes, headers: Mapping[str
         if not item:
             return 404, {"error": {"code": "NOT_FOUND", "message": "content item not found"}}
         if action == "generate-script":
+            idem = (headers.get("idempotency-key") or "").strip()
+            if not idem:
+                return 400, {"error": {"code": "IDEMPOTENCY_KEY_REQUIRED", "message": "Idempotency-Key header is required"}}
             plan = _prompt_plan(item, env)
-            job = store.create_job(item_id, "script_generation_plan", "planned", {"format": item["format"]}, plan)
+            try:
+                job = store.create_job(item_id, "script_generation_plan", "planned",
+                    {"format": item["format"], "package_version": item["version"]}, plan, idempotency_key=idem)
+            except Exception as exc:
+                from content_store import IdempotencyConflict
+                if isinstance(exc, IdempotencyConflict):
+                    return 409, {"error": {"code": "IDEMPOTENCY_CONFLICT", "message": str(exc)}}
+                raise
             store.audit("content.script_plan_created", actor, item_id, {"job_id": job["id"], "provider_invoked": False})
             return 200, _response("planned", {"job": job, "plan": plan},
                 warnings=["No AI provider was invoked; this is a prompt/routing plan, not generated script."])
@@ -252,10 +262,20 @@ def handle_request(method: str, path: str, raw_body: bytes, headers: Mapping[str
         if action == "publish-plan":
             if item["status"] != "approved_for_publish":
                 return 409, {"error": {"code": "APPROVAL_REQUIRED", "message": "CEO approval is required first"}}
+            idem = (headers.get("idempotency-key") or "").strip()
+            if not idem:
+                return 400, {"error": {"code": "IDEMPOTENCY_KEY_REQUIRED", "message": "Idempotency-Key header is required"}}
             from libs.youtube.runtime import YouTubeRuntime, build_metadata
             metadata = build_metadata(item["title"], body.get("description", ""), body.get("tags", []), "private")
             plan = YouTubeRuntime(env=env).upload("MOCK_ARTIFACT_NOT_A_REAL_VIDEO", metadata)
-            job = store.create_job(item_id, "youtube_publish_plan", "dry-run", {"metadata": metadata}, plan)
+            try:
+                job = store.create_job(item_id, "youtube_publish_plan", "dry-run",
+                    {"metadata": metadata, "package_version": item["version"]}, plan, idempotency_key=idem)
+            except Exception as exc:
+                from content_store import IdempotencyConflict
+                if isinstance(exc, IdempotencyConflict):
+                    return 409, {"error": {"code": "IDEMPOTENCY_CONFLICT", "message": str(exc)}}
+                raise
             store.audit("content.publish_plan_created", actor, item_id, {"job_id": job["id"], "published": False})
             return 200, _response("dry-run", {"job": job, "publish_plan": plan, "published": False},
                 warnings=["This is a publish plan only. No YouTube API call or upload occurred."])
