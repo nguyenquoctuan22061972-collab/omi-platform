@@ -283,7 +283,7 @@ def handle_request(method: str, path: str, raw_body: bytes, headers: Mapping[str
                 "duration_s": package.get("duration_s"),
                 "assets": body.get("assets", []),
                 "subtitles": {"enabled": body.get("subtitles_enabled", True),
-                              "language": item["language"], "source": "provided"},
+                              "language": item["language"], "source": "transcription"},
                 "output_format": "mp4",
                 "market": item["market"],
                 "idempotency_key": idem,
@@ -328,6 +328,30 @@ def handle_request(method: str, path: str, raw_body: bytes, headers: Mapping[str
                 warnings=["This is a publish plan only. No YouTube API call or upload occurred."])
         if action == "publish":
             return 409, {"error": {"code": "PUBLISH_DISABLED", "message": "live publishing is disabled in WP-CF-001"}}
+
+    match = re.fullmatch(r"/renders/([A-Za-z0-9_-]+)", suffix)
+    if method == "GET" and match:
+        content_job = store.get_job(match.group(1))
+        if not content_job or content_job.get("kind") != "render":
+            return 404, {"error": {"code": "NOT_FOUND", "message": "render job not found"}}
+        item = _owned(store, content_job["package_id"], actor, admin)
+        if not item:
+            return 404, {"error": {"code": "NOT_FOUND", "message": "render job not found"}}
+        try:
+            import vre_api
+        except ImportError:
+            return 503, {"error": {"code": "RENDER_DEPENDENCY_UNAVAILABLE",
+                "message": "VRE-001 is not available on this branch. No render status was requested."}}
+        render_env = dict(env)
+        render_env.pop("VRE_LIVE", None)
+        render_env.pop("VRE_COST_PER_RENDER_USD", None)
+        render_env["VRE_BUDGET_USD"] = "0"
+        render_job_id = (content_job.get("result") or {}).get("job_id")
+        if not render_job_id:
+            return 409, {"error": {"code": "RENDER_JOB_ID_MISSING", "message": "VRE job id is unavailable"}}
+        code, status = vre_api.handle_status({"job_id": render_job_id}, headers, render_env, store=store)
+        return code, _response("ok", {"content_job": content_job, "render_status": status},
+            mode="mock", warnings=["VRE status is mock-only; artifact is not a verified production video."])
 
     match = re.fullmatch(r"/jobs/([A-Za-z0-9_-]+)", suffix)
     if method == "GET" and match:
