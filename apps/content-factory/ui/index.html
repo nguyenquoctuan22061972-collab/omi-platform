@@ -87,7 +87,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:#081120;border:1px sol
     {"duration_s": 8, "visual_prompt": "Opening establishing shot", "voiceover": "Opening narration"}
   ]
 }</textarea>
-          <div class="actions"><button id="validate-manifest" disabled>Validate package</button><button id="render" disabled>Render (VRE dependency pending)</button></div>
+          <div class="actions"><button id="validate-manifest" disabled>Validate package</button><button id="render" disabled>Submit mock render</button><button id="check-render" disabled>Check render status</button></div>
         </div>
         <div class="card wide"><h3>Execution result</h3><pre id="result">No operation executed.</pre></div>
       </div>
@@ -125,7 +125,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:#081120;border:1px sol
 const CFG=window.CF_CONFIG||{};
 const $=id=>document.getElementById(id);
 let accessToken="",refreshToken="",authBase=CFG.authBaseUrl||location.origin,apiBase=CFG.apiBaseUrl||location.origin;
-let workspaces=[],items=[],selected=null;
+let workspaces=[],items=[],selected=null,currentRenderJobId="";
 $("auth-base").value=authBase;$("api-base").value=apiBase;
 function note(message){const n=$("notice");n.textContent=message;n.style.display="block";clearTimeout(note.t);note.t=setTimeout(()=>n.style.display="none",3200)}
 function newIdempotencyKey(){return (window.crypto&&crypto.randomUUID)?crypto.randomUUID():("cf-"+Date.now()+"-"+Math.random().toString(16).slice(2))}
@@ -176,7 +176,7 @@ function renderItems(){
   document.querySelectorAll("[data-open]").forEach(b=>b.addEventListener("click",()=>selectItem(b.dataset.open)));
 }
 async function selectItem(id){
-  try{const r=await request(apiBase+"/affos/content/v1/items/"+encodeURIComponent(id));selected=r.data;
+  try{const r=await request(apiBase+"/affos/content/v1/items/"+encodeURIComponent(id));selected=r.data;currentRenderJobId="";$("check-render").disabled=true;
     $("selected-meta").textContent=selected.title+" · "+selected.status+" · v"+selected.version;
     $("script").value=selected.script||"";$("save-script").disabled=false;$("plan-script").disabled=false;
     $("validate-manifest").disabled=false;$("run-qa").disabled=false;$("approve").disabled=false;$("publish-plan").disabled=false;$("render").disabled=false;
@@ -226,7 +226,23 @@ async function publishPlan(){
     $("governance-result").textContent=JSON.stringify(r.data,null,2)+"\n\n"+r.warnings.join("\n");note("Dry-run plan created. Nothing was uploaded.");
   }catch(e){note(e.message)}
 }
-async function renderBlocked(){if(!selected)return;try{await request(apiBase+"/affos/content/v1/items/"+selected.id+"/render",{method:"POST",body:"{}"})}catch(e){$("result").textContent=e.message;note("Render remains blocked until VRE-001 is available.")}}
+async function submitRender(){
+  if(!selected)return;
+  try{
+    const r=await request(apiBase+"/affos/content/v1/items/"+selected.id+"/render",{method:"POST",body:"{}",headers:{"Idempotency-Key":newIdempotencyKey()}});
+    currentRenderJobId=r.data.job.id;$("check-render").disabled=false;
+    $("result").textContent=JSON.stringify(r.data,null,2)+"\\n\\n"+r.warnings.join("\\n");
+    note("Mock render submitted. No paid/live render occurred.");
+  }catch(e){$("result").textContent=e.message;note(e.message)}
+}
+async function checkRenderStatus(){
+  if(!currentRenderJobId)return;
+  try{
+    const r=await request(apiBase+"/affos/content/v1/renders/"+encodeURIComponent(currentRenderJobId));
+    $("result").textContent=JSON.stringify(r.data,null,2)+"\\n\\n"+r.warnings.join("\\n");
+    note("Render status refreshed.");
+  }catch(e){$("result").textContent=e.message;note(e.message)}
+}
 function signOut(){accessToken="";refreshToken="";selected=null;$("login").hidden=false;$("logout").hidden=true;$("connection").textContent="NOT CONNECTED";$("connection").classList.remove("good");$("health").textContent="Sign in to inspect runtime readiness."}
 document.querySelectorAll(".nav button").forEach(b=>b.addEventListener("click",()=>showPage(b.dataset.page)));
 document.querySelectorAll("[data-goto]").forEach(b=>b.addEventListener("click",()=>showPage(b.dataset.goto)));
@@ -235,7 +251,7 @@ $("logout").addEventListener("click",signOut);$("create-workspace").addEventList
 $("create-item").addEventListener("click",createItem);$("save-script").addEventListener("click",saveScript);
 $("plan-script").addEventListener("click",planScript);$("validate-manifest").addEventListener("click",validateManifest);
 $("run-qa").addEventListener("click",runQA);$("approve").addEventListener("click",approve);
-$("publish-plan").addEventListener("click",publishPlan);$("render").addEventListener("click",renderBlocked);
+$("publish-plan").addEventListener("click",publishPlan);$("render").addEventListener("click",submitRender);$("check-render").addEventListener("click",checkRenderStatus);
 $("refresh").addEventListener("click",()=>loadAll().then(()=>note("Data refreshed.")).catch(e=>note(e.message)));
 </script>
 </body>
