@@ -182,8 +182,12 @@ class Handler(BaseHTTPRequestHandler):
                     "message": "Content Factory store unavailable"}}))
                 return
             import content_factory_api
-            code, payload = content_factory_api.handle_request("GET", self.path, b"",
-                dict(self.headers), os.environ, store)
+            try:
+                code, payload = content_factory_api.handle_request("GET", self.path, b"",
+                    dict(self.headers), os.environ, store)
+            except Exception:
+                code, payload = 500, {"error": {"code": "INTERNAL_ERROR",
+                    "message": "Content Factory request failed"}}
             self._send(code, _json_bytes(payload))
         else:
             self._send(404, b'{"error":"not found"}')
@@ -222,8 +226,12 @@ class Handler(BaseHTTPRequestHandler):
                     "message": "Content Factory store unavailable"}}))
                 return
             import content_factory_api
-            code, payload = content_factory_api.handle_request("POST", self.path, self._read_body(),
-                dict(self.headers), os.environ, store)
+            try:
+                code, payload = content_factory_api.handle_request("POST", self.path, self._read_body(),
+                    dict(self.headers), os.environ, store)
+            except Exception:
+                code, payload = 500, {"error": {"code": "INTERNAL_ERROR",
+                    "message": "Content Factory request failed"}}
             self._send(code, _json_bytes(payload))
         else:
             self._send(404, b'{"error":"not found"}')
@@ -238,8 +246,12 @@ class Handler(BaseHTTPRequestHandler):
                     "message": "Content Factory store unavailable"}}))
                 return
             import content_factory_api
-            code, payload = content_factory_api.handle_request("PATCH", self.path, self._read_body(),
-                dict(self.headers), os.environ, store)
+            try:
+                code, payload = content_factory_api.handle_request("PATCH", self.path, self._read_body(),
+                    dict(self.headers), os.environ, store)
+            except Exception:
+                code, payload = 500, {"error": {"code": "INTERNAL_ERROR",
+                    "message": "Content Factory request failed"}}
             self._send(code, _json_bytes(payload))
         else:
             self._send(404, b'{"error":"not found"}')
