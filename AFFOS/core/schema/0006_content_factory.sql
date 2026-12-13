@@ -58,7 +58,13 @@ alter table content_jobs enable row level security;
 
 -- The API enforces JWT/RBAC and workspace ownership. The least-privilege runtime role gets only
 -- SELECT/INSERT/UPDATE; direct authenticated-user access is intentionally not granted here.
+grant select, insert, update on content to affos_service;
 grant select, insert, update on content_workspaces, content_packages, content_jobs to affos_service;
+
+drop policy if exists content_service_ins on content;
+create policy content_service_ins on content for insert to affos_service with check (true);
+drop policy if exists content_service_upd on content;
+create policy content_service_upd on content for update to affos_service using (true) with check (true);
 
 drop policy if exists content_workspaces_service_all on content_workspaces;
 create policy content_workspaces_service_all on content_workspaces for all to affos_service
