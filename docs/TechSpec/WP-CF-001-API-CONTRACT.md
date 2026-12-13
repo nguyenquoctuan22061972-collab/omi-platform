@@ -16,7 +16,8 @@
 | POST | `/affos/content/v1/items` | `content:write` | create idea/content package |
 | GET | `/affos/content/v1/items/{id}` | `content:read` | fetch content package |
 | PATCH | `/affos/content/v1/items/{id}` | `content:write` | edit draft fields with version check |
-| POST | `/affos/content/v1/items/{id}/research` | `content:write` | enqueue research task |
+| POST | `/affos/content/v1/items/{id}/research` | `content:write` | record manual research notes/source provenance; no URL fetch |
+
 | POST | `/affos/content/v1/items/{id}/generate-script` | `content:write` | enqueue script task |
 | POST | `/affos/content/v1/items/{id}/production-package` | `content:write` | validate scene/shot package |
 | POST | `/affos/content/v1/items/{id}/render` | `content:write` + VRE `vre:write` | submit mock-only VRE render job |
@@ -26,7 +27,7 @@
 | POST | `/affos/content/v1/items/{id}/approve` | `content:approve` | explicit human approval |
 | POST | `/affos/content/v1/items/{id}/publish-plan` | `content:write` | prepare YouTube publish plan only |
 | POST | `/affos/content/v1/items/{id}/publish` | `content:publish` + separate live gate | future live publish; disabled in this release |
-| GET | `/affos/content/v1/analytics` | `content:read` | analytics with provenance/state labels |
+| GET | `/affos/content/v1/analytics` | `content:read` | item/status summary; external views/revenue remain NOT_CONNECTED |
 
 ## 2. Common response envelope
 
@@ -85,6 +86,9 @@ The API accepts a provider-neutral production manifest and maps it to VRE Render
 If VRE is unavailable, render returns an explicit dependency-unavailable response. When VRE is available, WP-CF-001 strips `VRE_LIVE`, forces a zero budget, and delegates to the VRE mock path only; artifacts remain `is_mock=true` and must never be presented as a playable/verified production MP4.
 
 ## 7. Analytics provenance
+
+The current implementation returns only content counts by status/format. Views and revenue are `null` with `analytics_state=NOT_CONNECTED` until a verified YouTube Analytics/Revenue connector is integrated. No sample/demo figures are treated as actual results.
+
 
 Every metric includes:
 - `metric`, `value`, `currency/unit`;
