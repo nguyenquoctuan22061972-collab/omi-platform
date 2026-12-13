@@ -19,7 +19,8 @@
 | POST | `/affos/content/v1/items/{id}/research` | `content:write` | enqueue research task |
 | POST | `/affos/content/v1/items/{id}/generate-script` | `content:write` | enqueue script task |
 | POST | `/affos/content/v1/items/{id}/production-package` | `content:write` | validate scene/shot package |
-| POST | `/affos/content/v1/items/{id}/render` | `content:write` | submit mock/VRE render job |
+| POST | `/affos/content/v1/items/{id}/render` | `content:write` + VRE `vre:write` | submit mock-only VRE render job |
+| GET | `/affos/content/v1/renders/{content_job_id}` | `content:read` + VRE `vre:read` | poll mock render status |
 | GET | `/affos/content/v1/jobs/{job_id}` | `content:read` | job state/timeline |
 | POST | `/affos/content/v1/items/{id}/qa` | `content:write` | run QA gates |
 | POST | `/affos/content/v1/items/{id}/approve` | `content:approve` | explicit human approval |
@@ -61,7 +62,7 @@ Large media files are stored in an approved artifact store; database rows contai
 
 ## 4. Idempotency and concurrency
 
-- Mutating job-creation endpoints require `Idempotency-Key`.
+- Script-plan, render, and publish-plan job creation require `Idempotency-Key`; the store enforces a unique key and normalized request hash.
 - Same key + same normalized request returns the original job/result.
 - Same key + different normalized request returns `409 IDEMPOTENCY_CONFLICT`.
 - Draft PATCH requires `If-Match` or explicit `version`; stale version returns `409 VERSION_CONFLICT`.
@@ -81,7 +82,7 @@ Large media files are stored in an approved artifact store; database rows contai
 The API accepts a provider-neutral production manifest and maps it to VRE RenderSpec:
 `template_id`, `variables`, `aspect_ratio`, `duration_s`, `assets`, `subtitles`, `output_format`, `market`, `idempotency_key`.
 
-If VRE is unavailable, the mock adapter must return a synthetic artifact explicitly marked `is_mock=true`; it must not return a fake publicly accessible video URL or claim a playable MP4 exists.
+If VRE is unavailable, render returns an explicit dependency-unavailable response. When VRE is available, WP-CF-001 strips `VRE_LIVE`, forces a zero budget, and delegates to the VRE mock path only; artifacts remain `is_mock=true` and must never be presented as a playable/verified production MP4.
 
 ## 7. Analytics provenance
 
