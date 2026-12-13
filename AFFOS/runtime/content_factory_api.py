@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, urlparse
 
 _HERE = os.path.dirname(__file__)
 _ROOT = os.path.abspath(os.path.join(_HERE, "..", ".."))
-for _p in (_HERE, _ROOT, os.path.join(_ROOT, "libs")):
+for _p in (_HERE, _ROOT):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
