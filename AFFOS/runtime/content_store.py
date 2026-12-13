@@ -143,7 +143,7 @@ class ContentStore:
                 (content_id, workspace.get("channel_id"), fmt, data["title"], None, "draft", None, now))
             cur.execute(sql, (item_id, workspace["id"], content_id, data["title"], data.get("idea", ""),
                 data.get("niche", workspace.get("niche", "")), workspace["market"], workspace["language"],
-                fmt, duration, "idea", "", _json({}), _json({}), _json({}), actor, now, now))
+                fmt, duration, "idea", "", _json({}), _json({}), _json({}), _json({}), actor, now, now))
             self.conn.commit()
         return self.get_item(item_id)
 
