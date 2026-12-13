@@ -8,7 +8,6 @@ import unittest
 from http.server import ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
-from unittest.mock import patch
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(ROOT, "runtime"))
@@ -32,15 +31,17 @@ class TestContentFactoryRuntimeRoutes(unittest.TestCase):
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.url = "http://127.0.0.1:%s" % self.server.server_address[1]
-        self.patch_store = patch.object(runtime_server, "_resolve_content_store",
-                                        return_value=(self.store, True))
-        self.patch_env = patch.dict(os.environ, {"AUTH_SECRET": SECRET})
-        self.patch_store.start()
-        self.patch_env.start()
+        self._original_resolver = runtime_server._resolve_content_store
+        runtime_server._resolve_content_store = lambda: (self.store, True)
+        self._old_auth_secret = os.environ.get("AUTH_SECRET")
+        os.environ["AUTH_SECRET"] = SECRET
 
     def tearDown(self):
-        self.patch_env.stop()
-        self.patch_store.stop()
+        runtime_server._resolve_content_store = self._original_resolver
+        if self._old_auth_secret is None:
+            os.environ.pop("AUTH_SECRET", None)
+        else:
+            os.environ["AUTH_SECRET"] = self._old_auth_secret
         self.server.shutdown()
         self.server.server_close()
         self.thread.join(timeout=2)
