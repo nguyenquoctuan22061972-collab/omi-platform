@@ -188,6 +188,37 @@ class TestContentFactoryAPI(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(approved["data"]["status"], "approved_for_publish")
 
+    def test_edit_after_approval_invalidates_qa_and_approval(self):
+        ws = self.create_workspace()
+        item = self.prepare_for_qa(self.create_item(ws["id"]))
+        gates = {k: True for k in ("originality_reviewed", "fact_check_passed", "rights_cleared",
+                                   "ai_disclosure_reviewed", "technical_reviewed")}
+        _, qa = self.call("POST", api.BASE + "/items/" + item["id"] + "/qa", gates, self.admin)
+        _, approved = self.call("POST", api.BASE + "/items/" + item["id"] + "/approve", {}, self.admin)
+        self.assertEqual(approved["data"]["status"], "approved_for_publish")
+        version = approved["data"]["version"]
+        code, edited = self.call("PATCH", api.BASE + "/items/" + item["id"],
+            {"version": version, "script": "Changed after approval"}, self.admin)
+        self.assertEqual(code, 200)
+        self.assertEqual(edited["data"]["status"], "idea")
+        self.assertEqual(edited["data"]["approval"], {})
+        self.assertEqual(edited["data"]["qa_report"], {})
+        headers = dict(self.admin)
+        headers["Idempotency-Key"] = "stale-publish-plan"
+        code, response = self.call("POST", api.BASE + "/items/" + item["id"] + "/publish-plan", {}, headers)
+        self.assertEqual(code, 409)
+        self.assertEqual(response["error"]["code"], "APPROVAL_REQUIRED")
+
+    def test_operator_cannot_approve(self):
+        ws = self.create_workspace(self.operator)
+        item = self.prepare_for_qa(self.create_item(ws["id"], self.operator), self.operator)
+        gates = {k: True for k in ("originality_reviewed", "fact_check_passed", "rights_cleared",
+                                   "ai_disclosure_reviewed", "technical_reviewed")}
+        _, qa = self.call("POST", api.BASE + "/items/" + item["id"] + "/qa", gates, self.operator)
+        code, response = self.call("POST", api.BASE + "/items/" + item["id"] + "/approve", {}, self.operator)
+        self.assertEqual(code, 403)
+        self.assertEqual(response["error"]["code"], "FORBIDDEN")
+
     def test_publish_plan_is_dry_run_and_never_published(self):
         ws = self.create_workspace()
         item = self.prepare_for_qa(self.create_item(ws["id"]))
