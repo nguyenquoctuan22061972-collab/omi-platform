@@ -39,6 +39,44 @@ def _json_bytes(payload) -> bytes:
 
 _STORE = None
 _STORE_BUILT = False
+_CONTENT_STORE = None
+_CONTENT_STORE_BUILT = False
+
+
+class ContentStoreUnavailable(RuntimeError):
+    """Configured Content Factory database is unavailable; never silently downgrade."""
+
+
+def _get_content_store():
+    """Separate Content Factory connection; Postgres schema is migration-owned, SQLite is local/test only."""
+    global _CONTENT_STORE, _CONTENT_STORE_BUILT
+    if _CONTENT_STORE_BUILT:
+        return _CONTENT_STORE
+    from content_store import ContentStore
+    url = os.environ.get("DATABASE_URL") or os.environ.get("SUPABASE_DB_URL")
+    if url:
+        import psycopg
+        try:
+            conn = psycopg.connect(url)
+        except Exception as exc:
+            raise ContentStoreUnavailable("configured Postgres store is unavailable") from exc
+        _CONTENT_STORE = ContentStore(conn, "%s", durable=True)
+    else:
+        import sqlite3
+        path = os.environ.get("AFFOS_INGEST_DB")
+        conn = sqlite3.connect(path or ":memory:", check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        _CONTENT_STORE = ContentStore(conn, "?", durable=bool(path))
+        _CONTENT_STORE.init_schema()
+    _CONTENT_STORE_BUILT = True
+    return _CONTENT_STORE
+
+
+def _resolve_content_store():
+    try:
+        return _get_content_store(), True
+    except ContentStoreUnavailable:
+        return None, False
 
 
 class StoreUnavailable(RuntimeError):
@@ -128,6 +166,16 @@ class Handler(BaseHTTPRequestHandler):
             q = {k: v[0] for k, v in parse_qs(parsed.query).items()}
             code, payload = revenue_api.handle_reconcile(q, self.headers, os.environ)
             self._send(code, _json_bytes(payload))
+        elif parsed.path.startswith("/affos/content/v1/"):
+            store, ok = _resolve_content_store()
+            if not ok:
+                self._send(503, _json_bytes({"error": {"code": "STORE_UNAVAILABLE",
+                    "message": "Content Factory store unavailable"}}))
+                return
+            import content_factory_api
+            code, payload = content_factory_api.handle_request("GET", self.path, b"",
+                dict(self.headers), os.environ, store)
+            self._send(code, _json_bytes(payload))
         else:
             self._send(404, b'{"error":"not found"}')
 
@@ -157,6 +205,32 @@ class Handler(BaseHTTPRequestHandler):
             import revenue_api
             code, payload = revenue_api.handle_revoke(self._read_body(), self.headers, os.environ,
                                                       store=store)
+            self._send(code, _json_bytes(payload))
+        elif path.startswith("/affos/content/v1/"):
+            store, ok = _resolve_content_store()
+            if not ok:
+                self._send(503, _json_bytes({"error": {"code": "STORE_UNAVAILABLE",
+                    "message": "Content Factory store unavailable"}}))
+                return
+            import content_factory_api
+            code, payload = content_factory_api.handle_request("POST", self.path, self._read_body(),
+                dict(self.headers), os.environ, store)
+            self._send(code, _json_bytes(payload))
+        else:
+            self._send(404, b'{"error":"not found"}')
+
+    def do_PATCH(self):
+        from urllib.parse import urlparse
+        path = urlparse(self.path).path
+        if path.startswith("/affos/content/v1/"):
+            store, ok = _resolve_content_store()
+            if not ok:
+                self._send(503, _json_bytes({"error": {"code": "STORE_UNAVAILABLE",
+                    "message": "Content Factory store unavailable"}}))
+                return
+            import content_factory_api
+            code, payload = content_factory_api.handle_request("PATCH", self.path, self._read_body(),
+                dict(self.headers), os.environ, store)
             self._send(code, _json_bytes(payload))
         else:
             self._send(404, b'{"error":"not found"}')
