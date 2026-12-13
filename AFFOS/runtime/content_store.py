@@ -7,7 +7,6 @@ against a configured Postgres database. No provider calls, secrets, or media byt
 from __future__ import annotations
 
 import json
-import sqlite3
 import threading
 import uuid
 from datetime import datetime, timezone
@@ -130,19 +129,21 @@ class ContentStore:
         content_id = item_id
         fmt = data.get("format", "youtube_long")
         duration = int(data.get("target_duration_s", 0) or 0)
+        json_cast = "::jsonb" if self.ph == "%s" else ""
+        sql = self._q("""INSERT INTO content_packages
+            (id,workspace_id,content_id,title,idea,niche,market,language,format,target_duration_s,
+             status,version,script,production_package,qa_report,approval,provenance,created_by,created_at,updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,1,?,?""" + json_cast + ",?" + json_cast + ",?" + json_cast +
+            ",?" + json_cast + ",?,?,?)")
         with self._lock:
             cur = self.conn.cursor()
-            cur.execute(self._q("""INSERT INTO content (id,channel_id,type,title,url,status,published_at,created_at)
+            cur.execute(self._q("""INSERT INTO content
+                (id,channel_id,type,title,url,status,published_at,created_at)
                 VALUES (?,?,?,?,?,?,?,?)"""),
                 (content_id, workspace.get("channel_id"), fmt, data["title"], None, "draft", None, now))
-            cur.execute(self._q("""INSERT INTO content_packages
-                (id,workspace_id,content_id,title,idea,niche,market,language,format,target_duration_s,
-                 status,version,script,production_package,qa_report,approval,provenance,created_by,created_at,updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""),
-                (item_id, workspace["id"], content_id, data["title"], data.get("idea", ""),
-                 data.get("niche", workspace.get("niche", "")), workspace["market"], workspace["language"],
-                 fmt, duration, "idea", 1, "", "{}" + self._jsonb, "{}" + self._jsonb,
-                 "{}" + self._jsonb, "{}" + self._jsonb, actor, now, now))
+            cur.execute(sql, (item_id, workspace["id"], content_id, data["title"], data.get("idea", ""),
+                data.get("niche", workspace.get("niche", "")), workspace["market"], workspace["language"],
+                fmt, duration, "idea", "", _json({}), _json({}), _json({}), actor, now, now))
             self.conn.commit()
         return self.get_item(item_id)
 
@@ -190,13 +191,13 @@ class ContentStore:
 
     def create_job(self, package_id: str, kind: str, status: str, payload: Dict, result: Dict) -> Dict:
         now, jid = _now(), "cfjob_" + uuid.uuid4().hex[:16]
+        json_cast = "::jsonb" if self.ph == "%s" else ""
         sql = self._q("""INSERT INTO content_jobs
             (id,package_id,kind,status,payload,result,attempts,created_at,updated_at)
-            VALUES (?,?,?,?,?,?,0,?,?)""")
+            VALUES (?,?,?,?,?""" + json_cast + ",?" + json_cast + ",0,?,?)")
         with self._lock:
             cur = self.conn.cursor()
-            cur.execute(sql, (jid, package_id, kind, status, _json(payload) + self._jsonb,
-                              _json(result) + self._jsonb, now, now))
+            cur.execute(sql, (jid, package_id, kind, status, _json(payload), _json(result), now, now))
             self.conn.commit()
         return self.get_job(jid)
 
