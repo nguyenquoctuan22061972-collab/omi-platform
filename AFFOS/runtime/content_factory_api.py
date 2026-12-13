@@ -142,6 +142,17 @@ def handle_request(method: str, path: str, raw_body: bytes, headers: Mapping[str
             "ai_mode": "dry-run", "render_enabled": False, "publish_enabled": False})
     if method == "GET" and suffix == "/workspaces":
         return 200, _response("ok", {"items": store.list_workspaces(actor, admin)})
+    if method == "GET" and suffix == "/analytics":
+        visible_items = store.list_items(actor, admin)
+        by_status = {}
+        by_format = {}
+        for record in visible_items:
+            by_status[record["status"]] = by_status.get(record["status"], 0) + 1
+            by_format[record["format"]] = by_format.get(record["format"], 0) + 1
+        return 200, _response("ok", {"item_count": len(visible_items), "by_status": by_status,
+            "by_format": by_format, "views": None, "revenue": None,
+            "analytics_state": "NOT_CONNECTED",
+            "note": "No YouTube Analytics or revenue data is connected; no metrics are inferred."})
     if method == "POST" and suffix == "/workspaces":
         error = _validate_workspace(body)
         if error:
@@ -188,12 +199,38 @@ def handle_request(method: str, path: str, raw_body: bytes, headers: Mapping[str
             store.audit("content.updated", actor, item_id, {"fields": sorted(allowed)})
             return 200, _response("updated", updated)
 
-    match = re.fullmatch(r"/items/([A-Za-z0-9_-]+)/(generate-script|production-package|qa|approve|render|publish-plan|publish)", suffix)
+    match = re.fullmatch(r"/items/([A-Za-z0-9_-]+)/(research|generate-script|production-package|qa|approve|render|publish-plan|publish)", suffix)
     if match and method == "POST":
         item_id, action = match.groups()
         item = _owned(store, item_id, actor, admin)
         if not item:
             return 404, {"error": {"code": "NOT_FOUND", "message": "content item not found"}}
+        if action == "research":
+            notes = body.get("notes", "")
+            sources = body.get("sources", [])
+            if not isinstance(notes, str) or len(notes) > 20000:
+                return 400, {"error": {"code": "INVALID_RESEARCH_NOTES", "message": "notes must be text up to 20000 characters"}}
+            if not isinstance(sources, list) or len(sources) > 50:
+                return 400, {"error": {"code": "INVALID_RESEARCH_SOURCES", "message": "sources must be a list of at most 50 references"}}
+            normalized_sources = []
+            for idx, source in enumerate(sources, 1):
+                if not isinstance(source, dict) or not isinstance(source.get("url"), str) or not source["url"].startswith(("https://", "http://")):
+                    return 400, {"error": {"code": "INVALID_RESEARCH_SOURCE", "message": f"source {idx} requires an http(s) URL"}}
+                normalized_sources.append({"url": source["url"][:2048],
+                    "title": str(source.get("title") or "")[:300], "description": str(source.get("description") or "")[:1000],
+                    "retrieval_state": "USER_SUPPLIED_NOT_FETCHED"})
+            provenance = dict(item.get("provenance") or {})
+            provenance["research"] = {"notes": notes, "sources": normalized_sources,
+                "retrieval_performed": False, "recorded_at": datetime.now(timezone.utc).isoformat(),
+                "recorded_by": actor}
+            updated = store.update_item(item_id, item["version"],
+                {"provenance": provenance, "status": "researched" if notes.strip() or normalized_sources else item["status"]})
+            if not updated:
+                return 409, {"error": {"code": "VERSION_CONFLICT", "message": "content changed; reload"}}
+            store.audit("content.research_recorded", actor, item_id,
+                {"source_count": len(normalized_sources), "retrieval_performed": False})
+            return 200, _response("recorded", {"item": updated, "research": provenance["research"]},
+                warnings=["References were recorded only; no competitor page, transcript, or URL was fetched."])
         if action == "generate-script":
             idem = (headers.get("idempotency-key") or "").strip()
             if not idem:
