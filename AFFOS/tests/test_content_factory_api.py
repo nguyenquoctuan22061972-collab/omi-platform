@@ -66,6 +66,24 @@ class TestContentFactoryAPI(unittest.TestCase):
         self.assertEqual(code, 403)
         self.assertEqual(response["error"]["code"], "FORBIDDEN")
 
+    def test_research_capture_is_manual_and_provenance_labeled(self):
+        ws = self.create_workspace()
+        item = self.create_item(ws["id"])
+        code, response = self.call("POST", api.BASE + "/items/" + item["id"] + "/research",
+            {"notes": "Competitor videos emphasize case studies.",
+             "sources": [{"url": "https://example.com/article", "title": "Reference"}]}, self.admin)
+        self.assertEqual(code, 200)
+        self.assertFalse(response["data"]["research"]["retrieval_performed"])
+        self.assertEqual(response["data"]["research"]["sources"][0]["retrieval_state"], "USER_SUPPLIED_NOT_FETCHED")
+        self.assertIn("no competitor page", response["warnings"][0].lower())
+
+    def test_analytics_never_invents_views_or_revenue(self):
+        code, response = self.call("GET", api.BASE + "/analytics", headers=self.admin)
+        self.assertEqual(code, 200)
+        self.assertIsNone(response["data"]["views"])
+        self.assertIsNone(response["data"]["revenue"])
+        self.assertEqual(response["data"]["analytics_state"], "NOT_CONNECTED")
+
     def test_create_workspace_and_item(self):
         ws = self.create_workspace(self.operator)
         item = self.create_item(ws["id"], self.operator)
