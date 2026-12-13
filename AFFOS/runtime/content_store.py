@@ -219,7 +219,7 @@ class ContentStore:
                 cur.execute(sql, (jid, package_id, kind, status, _json(payload), _json(result),
                                   idempotency_key, request_hash, now, now))
                 self.conn.commit()
-            except sqlite3.IntegrityError:
+            except Exception:
                 self.conn.rollback()
                 if idempotency_key:
                     cur.execute(self._q("SELECT * FROM content_jobs WHERE idempotency_key=?"), (idempotency_key,))
