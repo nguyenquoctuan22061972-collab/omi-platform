@@ -114,9 +114,27 @@ class TestContentFactoryAPI(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(response["data"]["manifest"]["duration_s"], 5.0)
 
-    def test_qa_blocks_until_all_manual_gates_pass_then_admin_approves(self):
+    def prepare_for_qa(self, item, headers=None):
+        headers = headers or self.admin
+        code, updated = self.call("PATCH", api.BASE + "/items/" + item["id"],
+            {"version": item["version"], "script": "A complete reviewed script draft."}, headers)
+        self.assertEqual(code, 200)
+        item = updated["data"]
+        code, packaged = self.call("POST", api.BASE + "/items/" + item["id"] + "/production-package",
+            {"scenes": [{"duration_s": 8, "visual_prompt": "Opening shot", "voiceover": "Narration"}]}, headers)
+        self.assertEqual(code, 200)
+        return packaged["data"]["item"]
+
+    def test_qa_requires_script_and_production_package(self):
         ws = self.create_workspace()
         item = self.create_item(ws["id"])
+        code, response = self.call("POST", api.BASE + "/items/" + item["id"] + "/qa", {}, self.admin)
+        self.assertEqual(code, 409)
+        self.assertEqual(response["error"]["code"], "PRODUCTION_PACKAGE_REQUIRED")
+
+    def test_qa_blocks_until_all_manual_gates_pass_then_admin_approves(self):
+        ws = self.create_workspace()
+        item = self.prepare_for_qa(self.create_item(ws["id"]))
         code, blocked = self.call("POST", api.BASE + "/items/" + item["id"] + "/qa",
             {"originality_reviewed": True}, self.operator)
         self.assertEqual(code, 200)
@@ -133,7 +151,7 @@ class TestContentFactoryAPI(unittest.TestCase):
 
     def test_publish_plan_is_dry_run_and_never_published(self):
         ws = self.create_workspace()
-        item = self.create_item(ws["id"])
+        item = self.prepare_for_qa(self.create_item(ws["id"]))
         gates = {k: True for k in ("originality_reviewed", "fact_check_passed", "rights_cleared",
                                    "ai_disclosure_reviewed", "technical_reviewed")}
         _, qa = self.call("POST", api.BASE + "/items/" + item["id"] + "/qa", gates, self.admin)
