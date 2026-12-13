@@ -12,9 +12,10 @@ ROLES: List[str] = ["Admin", "Manager", "Operator", "Viewer"]
 # Quyền theo từng role.
 # revenue:read / revenue:ingest thêm additive cho AFFOS Revenue Ingestion API (S1).
 ROLE_PERMISSIONS: Dict[str, Set[str]] = {
-    "Viewer": {"contact:read"},
-    "Operator": {"contact:read", "contact:write", "pipeline:write"},
-    "Manager": {"contact:read", "contact:write", "pipeline:write", "audit:read", "revenue:read"},
+    "Viewer": {"contact:read", "content:read"},
+    "Operator": {"contact:read", "contact:write", "pipeline:write", "content:read", "content:write"},
+    "Manager": {"contact:read", "contact:write", "pipeline:write", "audit:read", "revenue:read",
+                "content:read", "content:write"},
     "Admin": {
         "contact:read",
         "contact:write",
@@ -24,6 +25,10 @@ ROLE_PERMISSIONS: Dict[str, Set[str]] = {
         "revenue:read",
         "revenue:ingest",
         "revenue:approve",
+        "content:read",
+        "content:write",
+        "content:approve",
+        "content:publish",
     },
 }
 
