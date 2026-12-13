@@ -6,7 +6,9 @@ against a configured Postgres database. No provider calls, secrets, or media byt
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import sqlite3
 import threading
 import uuid
 from datetime import datetime, timezone
@@ -30,6 +32,10 @@ def _decode(value):
         return json.loads(value)
     except (TypeError, ValueError):
         return {}
+
+
+class IdempotencyConflict(ValueError):
+    """Idempotency key reused for a different normalized request."""
 
 
 class ContentStore:
@@ -84,8 +90,10 @@ class ContentStore:
             """CREATE TABLE IF NOT EXISTS content_jobs (
                 id TEXT PRIMARY KEY, package_id TEXT NOT NULL, kind TEXT NOT NULL,
                 status TEXT NOT NULL, payload TEXT NOT NULL DEFAULT '{}', result TEXT NOT NULL DEFAULT '{}',
-                attempts INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                attempts INTEGER NOT NULL DEFAULT 0, idempotency_key TEXT, request_hash TEXT,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL
             )""",
+            "CREATE UNIQUE INDEX IF NOT EXISTS ux_cf_jobs_idempotency ON content_jobs(idempotency_key) WHERE idempotency_key IS NOT NULL",
             "CREATE INDEX IF NOT EXISTS ix_cf_workspace_owner ON content_workspaces(created_by)",
             "CREATE INDEX IF NOT EXISTS ix_cf_packages_workspace ON content_packages(workspace_id, updated_at)",
             "CREATE INDEX IF NOT EXISTS ix_cf_jobs_package ON content_jobs(package_id, created_at)",
@@ -189,16 +197,38 @@ class ContentStore:
             self.conn.commit()
         return self.get_item(item_id) if changed == 1 else None
 
-    def create_job(self, package_id: str, kind: str, status: str, payload: Dict, result: Dict) -> Dict:
+    def create_job(self, package_id: str, kind: str, status: str, payload: Dict, result: Dict,
+                   *, idempotency_key: Optional[str] = None) -> Dict:
         now, jid = _now(), "cfjob_" + uuid.uuid4().hex[:16]
-        json_cast = "::jsonb" if self.ph == "%s" else ""
-        sql = self._q("""INSERT INTO content_jobs
-            (id,package_id,kind,status,payload,result,attempts,created_at,updated_at)
-            VALUES (?,?,?,?,?""" + json_cast + ",?" + json_cast + ",0,?,?)")
+        normalized = _json({"package_id": package_id, "kind": kind, "payload": payload})
+        request_hash = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
         with self._lock:
             cur = self.conn.cursor()
-            cur.execute(sql, (jid, package_id, kind, status, _json(payload), _json(result), now, now))
-            self.conn.commit()
+            if idempotency_key:
+                cur.execute(self._q("SELECT * FROM content_jobs WHERE idempotency_key=?"), (idempotency_key,))
+                existing = self._row(cur, cur.fetchone())
+                if existing:
+                    if existing.get("request_hash") != request_hash:
+                        raise IdempotencyConflict("Idempotency-Key was already used for a different request")
+                    return existing
+            json_cast = "::jsonb" if self.ph == "%s" else ""
+            sql = self._q("""INSERT INTO content_jobs
+                (id,package_id,kind,status,payload,result,attempts,idempotency_key,request_hash,created_at,updated_at)
+                VALUES (?,?,?,?,?""" + json_cast + ",?" + json_cast + ",0,?,?,?,?)")
+            try:
+                cur.execute(sql, (jid, package_id, kind, status, _json(payload), _json(result),
+                                  idempotency_key, request_hash, now, now))
+                self.conn.commit()
+            except sqlite3.IntegrityError:
+                self.conn.rollback()
+                if idempotency_key:
+                    cur.execute(self._q("SELECT * FROM content_jobs WHERE idempotency_key=?"), (idempotency_key,))
+                    existing = self._row(cur, cur.fetchone())
+                    if existing and existing.get("request_hash") == request_hash:
+                        return existing
+                    if existing:
+                        raise IdempotencyConflict("Idempotency-Key was already used for a different request")
+                raise
         return self.get_job(jid)
 
     def get_job(self, job_id: str) -> Optional[Dict]:
