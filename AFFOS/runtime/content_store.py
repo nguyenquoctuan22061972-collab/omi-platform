@@ -194,6 +194,9 @@ class ContentStore:
             cur = self.conn.cursor()
             cur.execute(sql, tuple(args))
             changed = cur.rowcount
+            if changed == 1 and "title" in changes:
+                cur.execute(self._q("UPDATE content SET title=? WHERE id=(SELECT content_id FROM content_packages WHERE id=?)"),
+                            (changes["title"], item_id))
             self.conn.commit()
         return self.get_item(item_id) if changed == 1 else None
 
