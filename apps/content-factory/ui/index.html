@@ -185,7 +185,8 @@ async function selectItem(id){
   try{const r=await request(apiBase+"/affos/content/v1/items/"+encodeURIComponent(id));selected=r.data;currentRenderJobId="";$("check-render").disabled=true;
     $("selected-meta").textContent=selected.title+" · "+selected.status+" · v"+selected.version;
     $("script").value=selected.script||"";const research=(selected.provenance||{}).research||{};$("research-notes").value=research.notes||"";$("research-sources").value=(research.sources||[]).map(x=>x.url).join("\n");$("save-research").disabled=false;$("save-script").disabled=false;$("plan-script").disabled=false;
-    $("validate-manifest").disabled=false;$("run-qa").disabled=false;$("approve").disabled=false;$("publish-plan").disabled=false;$("render").disabled=false;
+    const scenes=(selected.production_package||{}).scenes||[];$("manifest").value=JSON.stringify({scenes},null,2);
+    $("validate-manifest").disabled=false;$("run-qa").disabled=!(selected.script&&scenes.length);$("approve").disabled=selected.status!=="qa_passed";$("publish-plan").disabled=selected.status!=="approved_for_publish";$("render").disabled=!scenes.length;
     $("governance-result").textContent=JSON.stringify({status:selected.status,qa_report:selected.qa_report,approval:selected.approval},null,2);
     showPage("studio");
   }catch(e){note(e.message)}
@@ -213,7 +214,7 @@ async function saveResearch(){
 }
 async function saveScript(){
   if(!selected)return;try{const r=await request(apiBase+"/affos/content/v1/items/"+selected.id,{method:"PATCH",body:JSON.stringify({version:selected.version,script:$("script").value})});
-    selected=r.data;note("Draft saved.");await loadAll();$("selected-meta").textContent=selected.title+" · "+selected.status+" · v"+selected.version;
+    selected=r.data;note("Draft saved. Existing production manifest and QA were invalidated.");$("manifest").value=JSON.stringify({scenes:[]},null,2);$("render").disabled=true;$("run-qa").disabled=true;$("approve").disabled=true;$("publish-plan").disabled=true;await loadAll();$("selected-meta").textContent=selected.title+" · "+selected.status+" · v"+selected.version;
   }catch(e){note(e.message)}
 }
 async function planScript(){
@@ -223,19 +224,19 @@ async function planScript(){
 }
 async function validateManifest(){
   if(!selected)return;try{const m=JSON.parse($("manifest").value);const r=await request(apiBase+"/affos/content/v1/items/"+selected.id+"/production-package",{method:"POST",body:JSON.stringify(m)});
-    selected=r.data.item;$("result").textContent=JSON.stringify(r.data.manifest,null,2);note("Production manifest validated (dry-run).");await loadAll();
+    selected=r.data.item;$("render").disabled=false;$("run-qa").disabled=!(selected.script&&r.data.manifest.scenes.length);$("approve").disabled=true;$("publish-plan").disabled=true;$("result").textContent=JSON.stringify(r.data.manifest,null,2);note("Production manifest validated (dry-run).");await loadAll();
   }catch(e){note(e.message)}
 }
 async function runQA(){
   if(!selected)return;const gates={originality_reviewed:"qa-originality",fact_check_passed:"qa-fact",rights_cleared:"qa-rights",ai_disclosure_reviewed:"qa-disclosure",technical_reviewed:"qa-technical"};
   const body={};Object.entries(gates).forEach(([k,id])=>body[k]=$(id).checked);
   try{const r=await request(apiBase+"/affos/content/v1/items/"+selected.id+"/qa",{method:"POST",body:JSON.stringify(body)});
-    selected=r.data.item;$("governance-result").textContent=JSON.stringify(r.data.qa_report,null,2);await loadAll();note("QA state: "+r.status);
+    selected=r.data.item;$("governance-result").textContent=JSON.stringify(r.data.qa_report,null,2);$("approve").disabled=r.data.qa_report.status!=="passed";$("publish-plan").disabled=true;await loadAll();note("QA state: "+r.status);
   }catch(e){note(e.message)}
 }
 async function approve(){
   if(!selected)return;try{const r=await request(apiBase+"/affos/content/v1/items/"+selected.id+"/approve",{method:"POST",body:"{}"});
-    selected=r.data;$("governance-result").textContent=JSON.stringify({status:selected.status,approval:selected.approval},null,2);await loadAll();note("Approval recorded.");
+    selected=r.data;$("governance-result").textContent=JSON.stringify({status:selected.status,approval:selected.approval},null,2);$("publish-plan").disabled=false;await loadAll();note("Approval recorded.");
   }catch(e){note(e.message)}
 }
 async function publishPlan(){
