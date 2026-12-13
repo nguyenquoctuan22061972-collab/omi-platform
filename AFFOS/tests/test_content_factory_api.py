@@ -133,8 +133,8 @@ class TestContentFactoryAPI(unittest.TestCase):
         self.assertEqual(response["error"]["code"], "PRODUCTION_PACKAGE_REQUIRED")
 
     def test_qa_blocks_until_all_manual_gates_pass_then_admin_approves(self):
-        ws = self.create_workspace()
-        item = self.prepare_for_qa(self.create_item(ws["id"]))
+        ws = self.create_workspace(self.operator)
+        item = self.prepare_for_qa(self.create_item(ws["id"], self.operator), self.operator)
         code, blocked = self.call("POST", api.BASE + "/items/" + item["id"] + "/qa",
             {"originality_reviewed": True}, self.operator)
         self.assertEqual(code, 200)
