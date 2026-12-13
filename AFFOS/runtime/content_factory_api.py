@@ -342,10 +342,10 @@ def handle_request(method: str, path: str, raw_body: bytes, headers: Mapping[str
                               "language": item["language"], "source": "transcription"},
                 "output_format": "mp4",
                 "market": item["market"],
-                "idempotency_key": idem,
             }
+            vre_headers = {"Authorization": headers.get("authorization", "")}
             code, render_result = vre_api.handle_submit(json.dumps(render_spec).encode("utf-8"),
-                headers, render_env, store=store)
+                vre_headers, render_env, store=store)
             if code != 200:
                 return code, render_result
             job_state = render_result.get("state", "queued")
@@ -406,7 +406,8 @@ def handle_request(method: str, path: str, raw_body: bytes, headers: Mapping[str
         render_job_id = (content_job.get("result") or {}).get("job_id")
         if not render_job_id:
             return 409, {"error": {"code": "RENDER_JOB_ID_MISSING", "message": "VRE job id is unavailable"}}
-        code, status = vre_api.handle_status({"job_id": render_job_id}, headers, render_env, store=store)
+        vre_headers = {"Authorization": headers.get("authorization", "")}
+        code, status = vre_api.handle_status({"job_id": render_job_id}, vre_headers, render_env, store=store)
         return code, _response("ok", {"content_job": content_job, "render_status": status},
             mode="mock", warnings=["VRE status is mock-only; artifact is not a verified production video."])
 
