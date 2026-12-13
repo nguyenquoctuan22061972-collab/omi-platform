@@ -44,6 +44,8 @@ create table if not exists content_jobs (
   payload jsonb not null default '{}'::jsonb,
   result jsonb not null default '{}'::jsonb,
   attempts integer not null default 0 check (attempts >= 0),
+  idempotency_key text,
+  request_hash text,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -51,6 +53,8 @@ create table if not exists content_jobs (
 create index if not exists ix_content_workspaces_owner on content_workspaces(created_by);
 create index if not exists ix_content_packages_workspace_updated on content_packages(workspace_id, updated_at desc);
 create index if not exists ix_content_jobs_package_created on content_jobs(package_id, created_at desc);
+create unique index if not exists ux_content_jobs_idempotency on content_jobs(idempotency_key)
+  where idempotency_key is not null;
 
 alter table content_workspaces enable row level security;
 alter table content_packages enable row level security;
