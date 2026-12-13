@@ -22,7 +22,7 @@ class TestContentFactoryUI(unittest.TestCase):
         for forbidden in ("generativelanguage.googleapis.com", "api.creatomate.com",
                           "youtube/v3/videos", "ANTHROPIC_API_KEY", "GEMINI_API_KEY"):
             self.assertNotIn(forbidden, js)
-        self.assertIn("No model was called", js)
+        self.assertIn("no model was called", js)
         self.assertIn("Nothing was uploaded", js)
 
 
