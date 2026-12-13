@@ -208,6 +208,7 @@ async function saveResearch(){
   try{
     const r=await request(apiBase+"/affos/content/v1/items/"+selected.id+"/research",{method:"POST",body:JSON.stringify({notes,sources})});
     selected=r.data.item;await loadAll();$("selected-meta").textContent=selected.title+" · "+selected.status+" · v"+selected.version;
+    $("manifest").value=JSON.stringify({scenes:[]},null,2);$("render").disabled=true;$("run-qa").disabled=true;$("approve").disabled=true;$("publish-plan").disabled=true;
     $("result").textContent=JSON.stringify(r.data.research,null,2)+"\n\n"+r.warnings.join("\n");
     note("Research notes and references saved. No URLs were fetched.");
   }catch(e){note(e.message)}
