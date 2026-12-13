@@ -128,6 +128,7 @@ let accessToken="",refreshToken="",authBase=CFG.authBaseUrl||location.origin,api
 let workspaces=[],items=[],selected=null;
 $("auth-base").value=authBase;$("api-base").value=apiBase;
 function note(message){const n=$("notice");n.textContent=message;n.style.display="block";clearTimeout(note.t);note.t=setTimeout(()=>n.style.display="none",3200)}
+function newIdempotencyKey(){return (window.crypto&&crypto.randomUUID)?crypto.randomUUID():("cf-"+Date.now()+"-"+Math.random().toString(16).slice(2))}
 function esc(v){return String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
 async function request(url,options={},retry=true){
   const headers=Object.assign({"Content-Type":"application/json"},options.headers||{});
@@ -199,7 +200,7 @@ async function saveScript(){
   }catch(e){note(e.message)}
 }
 async function planScript(){
-  if(!selected)return;try{const r=await request(apiBase+"/affos/content/v1/items/"+selected.id+"/generate-script",{method:"POST",body:"{}"});
+  if(!selected)return;try{const r=await request(apiBase+"/affos/content/v1/items/"+selected.id+"/generate-script",{method:"POST",body:"{}",headers:{"Idempotency-Key":newIdempotencyKey()}});
     $("result").textContent=JSON.stringify(r.data,null,2)+"\n\n"+r.warnings.join("\n");note("Prompt plan prepared; no model was called.");
   }catch(e){note(e.message)}
 }
@@ -221,7 +222,7 @@ async function approve(){
   }catch(e){note(e.message)}
 }
 async function publishPlan(){
-  if(!selected)return;try{const r=await request(apiBase+"/affos/content/v1/items/"+selected.id+"/publish-plan",{method:"POST",body:"{}"});
+  if(!selected)return;try{const r=await request(apiBase+"/affos/content/v1/items/"+selected.id+"/publish-plan",{method:"POST",body:"{}",headers:{"Idempotency-Key":newIdempotencyKey()}});
     $("governance-result").textContent=JSON.stringify(r.data,null,2)+"\n\n"+r.warnings.join("\n");note("Dry-run plan created. Nothing was uploaded.");
   }catch(e){note(e.message)}
 }
