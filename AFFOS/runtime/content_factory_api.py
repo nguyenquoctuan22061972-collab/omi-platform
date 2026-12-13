@@ -11,6 +11,7 @@ import json
 import os
 import re
 import sys
+from datetime import datetime, timezone
 from typing import Dict, Mapping, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
@@ -48,7 +49,7 @@ def _decode(raw: bytes) -> Tuple[Optional[Dict], Optional[Tuple[int, Dict]]]:
 
 
 def _authorize(headers, env, permission, verify):
-    token = revenue_api.bearer_from_header(headers.get("Authorization", ""))
+    token = revenue_api.bearer_from_header(headers.get("authorization", ""))
     return (verify or revenue_api._default_verify)(token, env.get("AUTH_SECRET", ""), permission, env)
 
 
@@ -204,7 +205,7 @@ def handle_request(method: str, path: str, raw_body: bytes, headers: Mapping[str
             if not isinstance(scenes, list) or not 1 <= len(scenes) <= 100:
                 return 400, {"error": {"code": "VALIDATION_ERROR", "message": "scenes must contain 1–100 entries"}}
             for idx, scene in enumerate(scenes, 1):
-                if not isinstance(scene, dict) or not isinstance(scene.get("duration_s"), (int, float)) or scene["duration_s"] <= 0:
+                if not isinstance(scene, dict) or isinstance(scene.get("duration_s"), bool) or not isinstance(scene.get("duration_s"), (int, float)) or scene["duration_s"] <= 0:
                     return 400, {"error": {"code": "INVALID_SCENE", "message": f"scene {idx} requires positive duration_s"}}
                 if not isinstance(scene.get("visual_prompt"), str) or not scene["visual_prompt"].strip():
                     return 400, {"error": {"code": "INVALID_SCENE", "message": f"scene {idx} requires visual_prompt"}}
@@ -233,8 +234,8 @@ def handle_request(method: str, path: str, raw_body: bytes, headers: Mapping[str
         if action == "approve":
             if item["status"] != "qa_passed":
                 return 409, {"error": {"code": "QA_REQUIRED", "message": "all hard QA gates must pass before approval"}}
-            approval = {"decision": "approved", "actor": actor, "at": __import__("datetime").datetime.now(
-                __import__("datetime").timezone.utc).isoformat(), "package_version": item["version"]}
+            approval = {"decision": "approved", "actor": actor, "at": datetime.now(timezone.utc).isoformat(),
+                        "package_version": item["version"]}
             updated = store.update_item(item_id, item["version"],
                 {"approval": approval, "status": "approved_for_publish"})
             if not updated:
