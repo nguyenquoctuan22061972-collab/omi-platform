@@ -257,8 +257,55 @@ def handle_request(method: str, path: str, raw_body: bytes, headers: Mapping[str
             store.audit("content.approval_granted", actor, item_id, approval)
             return 200, _response("approved", updated)
         if action == "render":
-            return 503, {"error": {"code": "RENDER_DEPENDENCY_UNAVAILABLE",
-                "message": "VRE-001 is not present on main; render is unavailable. No render was attempted."}}
+            package = item.get("production_package") or {}
+            if not package.get("scenes"):
+                return 409, {"error": {"code": "PRODUCTION_PACKAGE_REQUIRED",
+                    "message": "a validated production manifest is required before rendering"}}
+            idem = (headers.get("idempotency-key") or "").strip()
+            if not idem:
+                return 400, {"error": {"code": "IDEMPOTENCY_KEY_REQUIRED", "message": "Idempotency-Key header is required"}}
+            try:
+                import vre_api
+            except ImportError:
+                return 503, {"error": {"code": "RENDER_DEPENDENCY_UNAVAILABLE",
+                    "message": "VRE-001 is not available on this branch. No render was attempted."}}
+            # WP-CF-001 is mock-only. Even if operator environment contains live VRE settings,
+            # this facade deliberately strips the live switch and zeroes the budget.
+            render_env = dict(env)
+            render_env.pop("VRE_LIVE", None)
+            render_env.pop("VRE_COST_PER_RENDER_USD", None)
+            render_env["VRE_BUDGET_USD"] = "0"
+            render_spec = {
+                "template_id": body.get("template_id", "content-factory-default"),
+                "variables": {"title": item["title"], "script": item.get("script", ""),
+                              "scenes": package["scenes"]},
+                "aspect_ratio": body.get("aspect_ratio", "16:9" if item["format"] == "youtube_long" else "9:16"),
+                "duration_s": package.get("duration_s"),
+                "assets": body.get("assets", []),
+                "subtitles": {"enabled": body.get("subtitles_enabled", True),
+                              "language": item["language"], "source": "provided"},
+                "output_format": "mp4",
+                "market": item["market"],
+                "idempotency_key": idem,
+            }
+            code, render_result = vre_api.handle_submit(json.dumps(render_spec).encode("utf-8"),
+                headers, render_env, store=store)
+            if code != 200:
+                return code, render_result
+            job_state = render_result.get("state", "queued")
+            try:
+                job = store.create_job(item_id, "render", job_state, {"render_spec": render_spec},
+                    render_result, idempotency_key="render:" + idem)
+            except Exception as exc:
+                from content_store import IdempotencyConflict
+                if isinstance(exc, IdempotencyConflict):
+                    return 409, {"error": {"code": "IDEMPOTENCY_CONFLICT", "message": str(exc)}}
+                raise
+            store.audit("content.render_submitted", actor, item_id,
+                {"content_job_id": job["id"], "render_job_id": render_result.get("job_id"),
+                 "mode": "mock"})
+            return 200, _response("submitted", {"job": job, "render": render_result},
+                mode="mock", warnings=["Mock render only. No live provider call, paid render, or production upload occurred."])
         if action == "publish-plan":
             if item["status"] != "approved_for_publish":
                 return 409, {"error": {"code": "APPROVAL_REQUIRED", "message": "CEO approval is required first"}}
