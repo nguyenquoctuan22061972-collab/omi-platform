@@ -58,8 +58,17 @@ def _get_content_store():
         import psycopg
         try:
             conn = psycopg.connect(url)
+            cur = conn.cursor()
+            cur.execute("SELECT 1 FROM content_workspaces LIMIT 0")
+            cur.execute("SELECT 1 FROM content_packages LIMIT 0")
+            cur.execute("SELECT 1 FROM content_jobs LIMIT 0")
         except Exception as exc:
-            raise ContentStoreUnavailable("configured Postgres store is unavailable") from exc
+            try:
+                conn.close()
+            except Exception:
+                pass
+            raise ContentStoreUnavailable(
+                "configured Postgres store is unavailable or migration 0006 is not applied") from exc
         _CONTENT_STORE = ContentStore(conn, "%s", durable=True)
     else:
         import sqlite3
@@ -75,7 +84,7 @@ def _get_content_store():
 def _resolve_content_store():
     try:
         return _get_content_store(), True
-    except ContentStoreUnavailable:
+    except Exception:
         return None, False
 
 
