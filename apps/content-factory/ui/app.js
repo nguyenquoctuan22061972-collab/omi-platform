@@ -133,7 +133,10 @@ async function checkRenderStatus(){
     note("Render status refreshed.");
   }catch(e){$("result").textContent=e.message;note(e.message)}
 }
-function signOut(){accessToken="";refreshToken="";selected=null;$("login").hidden=false;$("logout").hidden=true;$("connection").textContent="NOT CONNECTED";$("connection").classList.remove("good");$("health").textContent="Sign in to inspect runtime readiness."}
+async function signOut(){
+  try{if(refreshToken)await fetch(authBase+"/auth/logout",{method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+accessToken},body:JSON.stringify({refresh_token:refreshToken})})}catch(e){}
+  accessToken="";refreshToken="";selected=null;$("login").hidden=false;$("logout").hidden=true;$("connection").textContent="NOT CONNECTED";$("connection").classList.remove("good");$("health").textContent="Sign in to inspect runtime readiness.";
+}
 document.querySelectorAll(".nav button").forEach(b=>b.addEventListener("click",()=>showPage(b.dataset.page)));
 document.querySelectorAll("[data-goto]").forEach(b=>b.addEventListener("click",()=>showPage(b.dataset.goto)));
 $("login-button").addEventListener("click",signIn);$("password").addEventListener("keydown",e=>{if(e.key==="Enter")signIn()});
