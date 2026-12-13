@@ -3,6 +3,7 @@ import json
 import os
 import sqlite3
 import sys
+import types
 import unittest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -185,12 +186,59 @@ class TestContentFactoryAPI(unittest.TestCase):
         self.assertFalse(plan["data"]["published"])
         self.assertEqual(plan["data"]["publish_plan"]["status"], "dry-run")
 
-    def test_render_is_explicitly_unavailable_without_vre(self):
+    def test_render_requires_validated_production_package(self):
         ws = self.create_workspace()
         item = self.create_item(ws["id"])
-        code, response = self.call("POST", api.BASE + "/items/" + item["id"] + "/render", {}, self.admin)
-        self.assertEqual(code, 503)
-        self.assertEqual(response["error"]["code"], "RENDER_DEPENDENCY_UNAVAILABLE")
+        headers = dict(self.admin)
+        headers["Idempotency-Key"] = "render-no-manifest"
+        code, response = self.call("POST", api.BASE + "/items/" + item["id"] + "/render", {}, headers)
+        self.assertEqual(code, 409)
+        self.assertEqual(response["error"]["code"], "PRODUCTION_PACKAGE_REQUIRED")
+
+    def test_render_uses_vre_mock_and_strips_live_settings(self):
+        ws = self.create_workspace()
+        item = self.create_item(ws["id"])
+        code, packaged = self.call("POST", api.BASE + "/items/" + item["id"] + "/production-package",
+            {"scenes": [{"duration_s": 8, "visual_prompt": "Opening", "voiceover": "Narration"}]}, self.admin)
+        self.assertEqual(code, 200)
+        fake = types.ModuleType("vre_api")
+        observed = {}
+        def submit(raw, headers, env, *, store=None):
+            observed["env"] = dict(env)
+            observed["body"] = json.loads(raw.decode())
+            return 200, {"status": "ok", "mode": "mock", "job_id": "vre-job-001", "state": "queued"}
+        def status(query, headers, env, *, store=None):
+            return 200, {"status": "ok", "mode": "mock", "job_id": query["job_id"],
+                         "state": "succeeded", "artifact": {"is_mock": True}}
+        fake.handle_submit = submit
+        fake.handle_status = status
+        old = sys.modules.get("vre_api")
+        sys.modules["vre_api"] = fake
+        try:
+            headers = dict(self.admin)
+            headers["Idempotency-Key"] = "render-mock-001"
+            env = dict(ENV, VRE_ENABLED="1", VRE_LIVE="1", VRE_BUDGET_USD="99",
+                       VRE_COST_PER_RENDER_USD="9")
+            raw = json.dumps({}).encode()
+            code, response = api.handle_request("POST", api.BASE + "/items/" + item["id"] + "/render",
+                raw, headers, env, self.store)
+            self.assertEqual(code, 200)
+            self.assertEqual(response["mode"], "mock")
+            self.assertEqual(response["data"]["render"]["job_id"], "vre-job-001")
+            self.assertNotIn("VRE_LIVE", observed["env"])
+            self.assertEqual(observed["env"]["VRE_BUDGET_USD"], "0")
+            self.assertNotIn("VRE_COST_PER_RENDER_USD", observed["env"])
+            content_job_id = response["data"]["job"]["id"]
+            code, polled = api.handle_request("GET", api.BASE + "/renders/" + content_job_id,
+                b"", headers, env, self.store)
+            self.assertEqual(code, 200)
+            self.assertEqual(polled["data"]["render_status"]["state"], "succeeded")
+            self.assertTrue(polled["data"]["render_status"]["artifact"]["is_mock"])
+        finally:
+            if old is None:
+                sys.modules.pop("vre_api", None)
+            else:
+                sys.modules["vre_api"] = old
 
     def test_oversized_body_rejected(self):
         code, response = api.handle_request("POST", api.BASE + "/workspaces", b"x" * (api.MAX_BODY_BYTES + 1),
