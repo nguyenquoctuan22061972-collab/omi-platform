@@ -29,6 +29,9 @@
     "workflows/n8n": "workflows",
     "infrastructure/docker": "deploy",
     "infrastructure/backup": "deploy/backup",
-    "infrastructure/monitoring": "apps/runtime-health"
+    "infrastructure/monitoring": "apps/runtime-health",
+    "apps/content-factory/ui": "apps/content-factory/ui",
+    "runtime/content_factory_api": "AFFOS/runtime/content_factory_api.py",
+    "runtime/content_store": "AFFOS/runtime/content_store.py"
   }
 }
