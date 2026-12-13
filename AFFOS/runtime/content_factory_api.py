@@ -8,6 +8,7 @@ are separately verified.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sys
@@ -193,6 +194,17 @@ def handle_request(method: str, path: str, raw_body: bytes, headers: Mapping[str
             allowed = {k: body[k] for k in ("title", "idea", "niche", "script", "target_duration_s") if k in body}
             if not allowed:
                 return 400, {"error": {"code": "NO_CHANGES", "message": "no editable fields supplied"}}
+            for field in ("title", "idea", "niche", "script"):
+                if field in allowed and (not isinstance(allowed[field], str) or len(allowed[field]) > (200 if field == "title" else 20000)):
+                    return 400, {"error": {"code": "INVALID_FIELD", "message": field + " must be text within its length limit"}}
+            if "title" in allowed and not allowed["title"].strip():
+                return 400, {"error": {"code": "INVALID_FIELD", "message": "title cannot be blank"}}
+            if "target_duration_s" in allowed and (isinstance(allowed["target_duration_s"], bool)
+                or not isinstance(allowed["target_duration_s"], int)
+                or not 0 <= allowed["target_duration_s"] <= 3600):
+                return 400, {"error": {"code": "INVALID_FIELD", "message": "target_duration_s must be an integer in [0,3600]"}}
+            # Any creative edit invalidates the prior manifest, QA and approval. No stale approval can survive edits.
+            allowed.update({"status": "idea", "production_package": {}, "qa_report": {}, "approval": {}})
             updated = store.update_item(item_id, expected, allowed)
             if not updated:
                 return 409, {"error": {"code": "VERSION_CONFLICT", "message": "content changed; reload before editing"}}
@@ -224,7 +236,8 @@ def handle_request(method: str, path: str, raw_body: bytes, headers: Mapping[str
                 "retrieval_performed": False, "recorded_at": datetime.now(timezone.utc).isoformat(),
                 "recorded_by": actor}
             updated = store.update_item(item_id, item["version"],
-                {"provenance": provenance, "status": "researched" if notes.strip() or normalized_sources else item["status"]})
+                {"provenance": provenance, "status": "researched" if notes.strip() or normalized_sources else item["status"],
+                 "production_package": {}, "qa_report": {}, "approval": {}})
             if not updated:
                 return 409, {"error": {"code": "VERSION_CONFLICT", "message": "content changed; reload"}}
             store.audit("content.research_recorded", actor, item_id,
@@ -252,15 +265,19 @@ def handle_request(method: str, path: str, raw_body: bytes, headers: Mapping[str
             if not isinstance(scenes, list) or not 1 <= len(scenes) <= 100:
                 return 400, {"error": {"code": "VALIDATION_ERROR", "message": "scenes must contain 1–100 entries"}}
             for idx, scene in enumerate(scenes, 1):
-                if not isinstance(scene, dict) or isinstance(scene.get("duration_s"), bool) or not isinstance(scene.get("duration_s"), (int, float)) or scene["duration_s"] <= 0:
-                    return 400, {"error": {"code": "INVALID_SCENE", "message": f"scene {idx} requires positive duration_s"}}
-                if not isinstance(scene.get("visual_prompt"), str) or not scene["visual_prompt"].strip():
-                    return 400, {"error": {"code": "INVALID_SCENE", "message": f"scene {idx} requires visual_prompt"}}
-                if not isinstance(scene.get("voiceover", ""), str):
-                    return 400, {"error": {"code": "INVALID_SCENE", "message": f"scene {idx} voiceover must be text"}}
-            manifest = {"version": 1, "scenes": scenes, "duration_s": sum(float(s["duration_s"]) for s in scenes),
+                if not isinstance(scene, dict) or isinstance(scene.get("duration_s"), bool) or not isinstance(scene.get("duration_s"), (int, float)) or not math.isfinite(float(scene["duration_s"])) or scene["duration_s"] <= 0:
+                    return 400, {"error": {"code": "INVALID_SCENE", "message": f"scene {idx} requires finite positive duration_s"}}
+                if not isinstance(scene.get("visual_prompt"), str) or not scene["visual_prompt"].strip() or len(scene["visual_prompt"]) > 4000:
+                    return 400, {"error": {"code": "INVALID_SCENE", "message": f"scene {idx} requires visual_prompt text up to 4000 chars"}}
+                if not isinstance(scene.get("voiceover", ""), str) or len(scene.get("voiceover", "")) > 10000:
+                    return 400, {"error": {"code": "INVALID_SCENE", "message": f"scene {idx} voiceover must be text up to 10000 chars"}}
+            total_duration = sum(float(s["duration_s"]) for s in scenes)
+            if not math.isfinite(total_duration) or total_duration > 3600:
+                return 400, {"error": {"code": "INVALID_DURATION", "message": "total production duration must be finite and <= 3600 seconds"}}
+            manifest = {"version": 1, "scenes": scenes, "duration_s": total_duration,
                         "market": item["market"], "language": item["language"], "mode": "DRY-RUN"}
-            updated = store.update_item(item_id, item["version"], {"production_package": manifest, "status": "production_ready"})
+            updated = store.update_item(item_id, item["version"],
+                {"production_package": manifest, "status": "production_ready", "qa_report": {}, "approval": {}})
             if not updated:
                 return 409, {"error": {"code": "VERSION_CONFLICT", "message": "content changed; reload"}}
             store.audit("content.production_package_created", actor, item_id, {"scene_count": len(scenes)})
@@ -275,7 +292,8 @@ def handle_request(method: str, path: str, raw_body: bytes, headers: Mapping[str
             checks = {key: body.get(key) is True for key in required}
             passed = all(checks.values())
             report = {"status": "passed" if passed else "blocked", "review_type": "manual_attestation",
-                      "checks": checks, "verified_by_automation": False}
+                      "checks": checks, "verified_by_automation": False,
+                      "package_version": item["version"] + 1}
             updated = store.update_item(item_id, item["version"],
                 {"qa_report": report, "status": "qa_passed" if passed else "blocked"})
             if not updated:
@@ -283,10 +301,11 @@ def handle_request(method: str, path: str, raw_body: bytes, headers: Mapping[str
             store.audit("content.qa_completed", actor, item_id, report)
             return 200, _response("passed" if passed else "blocked", {"item": updated, "qa_report": report})
         if action == "approve":
-            if item["status"] != "qa_passed":
-                return 409, {"error": {"code": "QA_REQUIRED", "message": "all hard QA gates must pass before approval"}}
+            qa_report = item.get("qa_report") or {}
+            if item["status"] != "qa_passed" or qa_report.get("status") != "passed" or qa_report.get("package_version") != item["version"]:
+                return 409, {"error": {"code": "QA_REQUIRED", "message": "current package version must pass all hard QA gates before approval"}}
             approval = {"decision": "approved", "actor": actor, "at": datetime.now(timezone.utc).isoformat(),
-                        "package_version": item["version"]}
+                        "package_version": item["version"] + 1}
             updated = store.update_item(item_id, item["version"],
                 {"approval": approval, "status": "approved_for_publish"})
             if not updated:
@@ -344,8 +363,9 @@ def handle_request(method: str, path: str, raw_body: bytes, headers: Mapping[str
             return 200, _response("submitted", {"job": job, "render": render_result},
                 mode="mock", warnings=["Mock render only. No live provider call, paid render, or production upload occurred."])
         if action == "publish-plan":
-            if item["status"] != "approved_for_publish":
-                return 409, {"error": {"code": "APPROVAL_REQUIRED", "message": "CEO approval is required first"}}
+            approval = item.get("approval") or {}
+            if item["status"] != "approved_for_publish" or approval.get("decision") != "approved" or approval.get("package_version") != item["version"]:
+                return 409, {"error": {"code": "APPROVAL_REQUIRED", "message": "current package version requires CEO approval first"}}
             idem = (headers.get("idempotency-key") or "").strip()
             if not idem:
                 return 400, {"error": {"code": "IDEMPOTENCY_KEY_REQUIRED", "message": "Idempotency-Key header is required"}}
