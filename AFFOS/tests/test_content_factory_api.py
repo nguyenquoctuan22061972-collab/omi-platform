@@ -93,14 +93,34 @@ class TestContentFactoryAPI(unittest.TestCase):
         self.assertEqual(code, 409)
         self.assertEqual(response["error"]["code"], "VERSION_CONFLICT")
 
-    def test_script_generation_is_plan_only(self):
+    def test_script_generation_is_plan_only_and_idempotent(self):
         ws = self.create_workspace()
         item = self.create_item(ws["id"])
-        code, response = self.call("POST", api.BASE + "/items/" + item["id"] + "/generate-script", {}, self.admin)
+        headers = dict(self.admin)
+        headers["Idempotency-Key"] = "script-plan-001"
+        path = api.BASE + "/items/" + item["id"] + "/generate-script"
+        code, response = self.call("POST", path, {}, headers)
         self.assertEqual(code, 200)
         self.assertEqual(response["data"]["plan"]["provider_invoked"], False)
         self.assertIn("No AI provider was invoked", response["warnings"][0])
         self.assertEqual(response["data"]["job"]["status"], "planned")
+        code, replay = self.call("POST", path, {}, headers)
+        self.assertEqual(code, 200)
+        self.assertEqual(replay["data"]["job"]["id"], response["data"]["job"]["id"])
+        stale = dict(self.admin)
+        stale["Idempotency-Key"] = "script-plan-001"
+        _, edited = self.call("PATCH", api.BASE + "/items/" + item["id"],
+            {"version": item["version"], "idea": "A changed angle"}, self.admin)
+        code, conflict = self.call("POST", path, {}, stale)
+        self.assertEqual(code, 409)
+        self.assertEqual(conflict["error"]["code"], "IDEMPOTENCY_CONFLICT")
+
+    def test_job_plan_requires_idempotency_key(self):
+        ws = self.create_workspace()
+        item = self.create_item(ws["id"])
+        code, response = self.call("POST", api.BASE + "/items/" + item["id"] + "/generate-script", {}, self.admin)
+        self.assertEqual(code, 400)
+        self.assertEqual(response["error"]["code"], "IDEMPOTENCY_KEY_REQUIRED")
 
     def test_production_package_validation(self):
         ws = self.create_workspace()
@@ -158,7 +178,9 @@ class TestContentFactoryAPI(unittest.TestCase):
         self.assertEqual(qa["data"]["item"]["status"], "qa_passed")
         _, approved = self.call("POST", api.BASE + "/items/" + item["id"] + "/approve", {}, self.admin)
         self.assertEqual(approved["data"]["status"], "approved_for_publish")
-        code, plan = self.call("POST", api.BASE + "/items/" + item["id"] + "/publish-plan", {}, self.admin)
+        headers = dict(self.admin)
+        headers["Idempotency-Key"] = "publish-plan-001"
+        code, plan = self.call("POST", api.BASE + "/items/" + item["id"] + "/publish-plan", {}, headers)
         self.assertEqual(code, 200)
         self.assertFalse(plan["data"]["published"])
         self.assertEqual(plan["data"]["publish_plan"]["status"], "dry-run")
