@@ -81,6 +81,12 @@ pre{white-space:pre-wrap;word-break:break-word;background:#081120;border:1px sol
           <div class="actions"><button id="save-script" disabled>Save draft</button><button class="primary" id="plan-script" disabled>Prepare AI prompt</button></div>
           <p class="note">Prepare AI prompt creates a prompt and dry-run routing plan only. It does not call a model or generate a script.</p>
         </div>
+        <div class="card wide"><h3>Research log & source provenance</h3>
+          <div class="field"><label>Research notes</label><textarea id="research-notes" placeholder="Record market insights, competitor patterns, audience questions and evidence."></textarea></div>
+          <div class="field"><label>Source URLs (one per line)</label><textarea id="research-sources" placeholder="https://source.example/article"></textarea></div>
+          <button id="save-research" disabled>Save research references</button>
+          <p class="note">URLs are recorded as user-supplied references only. This release does not fetch competitor pages or transcripts.</p>
+        </div>
         <div class="card wide"><h3>Production manifest (JSON)</h3><p class="note">Each scene needs duration_s, visual_prompt and optional voiceover. No render is executed.</p>
           <textarea id="manifest" spellcheck="false">{
   "scenes": [
@@ -178,7 +184,7 @@ function renderItems(){
 async function selectItem(id){
   try{const r=await request(apiBase+"/affos/content/v1/items/"+encodeURIComponent(id));selected=r.data;currentRenderJobId="";$("check-render").disabled=true;
     $("selected-meta").textContent=selected.title+" · "+selected.status+" · v"+selected.version;
-    $("script").value=selected.script||"";$("save-script").disabled=false;$("plan-script").disabled=false;
+    $("script").value=selected.script||"";const research=(selected.provenance||{}).research||{};$("research-notes").value=research.notes||"";$("research-sources").value=(research.sources||[]).map(x=>x.url).join("\n");$("save-research").disabled=false;$("save-script").disabled=false;$("plan-script").disabled=false;
     $("validate-manifest").disabled=false;$("run-qa").disabled=false;$("approve").disabled=false;$("publish-plan").disabled=false;$("render").disabled=false;
     $("governance-result").textContent=JSON.stringify({status:selected.status,qa_report:selected.qa_report,approval:selected.approval},null,2);
     showPage("studio");
@@ -192,6 +198,17 @@ async function createWorkspace(){
 async function createItem(){
   try{const r=await request(apiBase+"/affos/content/v1/items",{method:"POST",body:JSON.stringify({workspace_id:$("item-workspace").value,title:$("item-title").value,idea:$("item-idea").value,format:$("item-format").value,target_duration_s:Number($("item-duration").value||0)})});
     note("Content package created.");await loadAll();await selectItem(r.data.id);
+  }catch(e){note(e.message)}
+}
+async function saveResearch(){
+  if(!selected)return;
+  const notes=$("research-notes").value;
+  const sources=$("research-sources").value.split("\n").map(x=>x.trim()).filter(Boolean).map(url=>({url}));
+  try{
+    const r=await request(apiBase+"/affos/content/v1/items/"+selected.id+"/research",{method:"POST",body:JSON.stringify({notes,sources})});
+    selected=r.data.item;await loadAll();$("selected-meta").textContent=selected.title+" · "+selected.status+" · v"+selected.version;
+    $("result").textContent=JSON.stringify(r.data.research,null,2)+"\n\n"+r.warnings.join("\n");
+    note("Research notes and references saved. No URLs were fetched.");
   }catch(e){note(e.message)}
 }
 async function saveScript(){
@@ -248,7 +265,7 @@ document.querySelectorAll(".nav button").forEach(b=>b.addEventListener("click",(
 document.querySelectorAll("[data-goto]").forEach(b=>b.addEventListener("click",()=>showPage(b.dataset.goto)));
 $("login-button").addEventListener("click",signIn);$("password").addEventListener("keydown",e=>{if(e.key==="Enter")signIn()});
 $("logout").addEventListener("click",signOut);$("create-workspace").addEventListener("click",createWorkspace);
-$("create-item").addEventListener("click",createItem);$("save-script").addEventListener("click",saveScript);
+$("create-item").addEventListener("click",createItem);$("save-research").addEventListener("click",saveResearch);$("save-script").addEventListener("click",saveScript);
 $("plan-script").addEventListener("click",planScript);$("validate-manifest").addEventListener("click",validateManifest);
 $("run-qa").addEventListener("click",runQA);$("approve").addEventListener("click",approve);
 $("publish-plan").addEventListener("click",publishPlan);$("render").addEventListener("click",submitRender);$("check-render").addEventListener("click",checkRenderStatus);
