@@ -219,6 +219,10 @@ def handle_request(method: str, path: str, raw_body: bytes, headers: Mapping[str
             store.audit("content.production_package_created", actor, item_id, {"scene_count": len(scenes)})
             return 200, _response("validated", {"item": updated, "manifest": manifest})
         if action == "qa":
+            package = item.get("production_package") or {}
+            if not item.get("script", "").strip() or not package.get("scenes"):
+                return 409, {"error": {"code": "PRODUCTION_PACKAGE_REQUIRED",
+                    "message": "a non-empty script and validated production manifest are required before QA"}}
             required = ("originality_reviewed", "fact_check_passed", "rights_cleared",
                         "ai_disclosure_reviewed", "technical_reviewed")
             checks = {key: body.get(key) is True for key in required}
