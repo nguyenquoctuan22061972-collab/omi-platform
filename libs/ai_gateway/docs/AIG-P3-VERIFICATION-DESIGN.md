@@ -18,7 +18,7 @@ Evidence tag `[I]` = official-documentation reference (not a repo fact).
 | Anthropic / Claude | Messages (native) | `POST /v1/messages` (`api.anthropic.com`) | `x-api-key` + `anthropic-version` | platform.claude.com/docs/en/api/versioning · docs.anthropic.com/en/api/messages |
 | Google Gemini | OpenAI-compatible | `POST /chat/completions` (`generativelanguage.googleapis.com/v1beta/openai/`) | `Authorization: Bearer` (AI-Studio key) | ai.google.dev/gemini-api/docs/openai |
 | DeepSeek | Chat Completions | `POST /chat/completions` (`api.deepseek.com` / `/v1`) | `Authorization: Bearer` | api-docs.deepseek.com/api/create-chat-completion · /quick_start |
-| Alibaba DashScope (intl) | OpenAI-compatible | `POST /compatible-mode/v1/chat/completions` (`dashscope-intl.aliyuncs.com`) | `Authorization: Bearer` | alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope |
+| Alibaba DashScope (intl) | OpenAI-compatible | **recommended:** `POST /compatible-mode/v1/chat/completions` (intl: `dashscope-intl.aliyuncs.com`; CN: `dashscope.aliyuncs.com`) | `Authorization: Bearer` (+ optional `X-DashScope-WorkSpace: <workspace-id>`) | alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope |
 
 Confirmed facts from the 2026-12-15 research that shape the design:
 - **Anthropic** latest version header is **`2026-10-21`** (legacy `2023-06-01` still accepted). Matches
@@ -26,7 +26,22 @@ Confirmed facts from the 2026-12-15 research that shape the design:
 - **Gemini Vertex AI** variant supports **Google Cloud Auth only (no API key)** → confirms the AIG-P2
   honest gap (no ADC token minted in-Gateway).
 - **DeepSeek** exposes both a bare base and an OpenAI-compat `/v1` base (we use `/v1`).
-- **DashScope** keys are **region-bound** (wrong-region key → HTTP 401 `invalid_api_key`).
+- **DashScope** (Alibaba Model Studio) `[I]`, access 2026-12-15:
+  - **Endpoint config — recommended vs legacy.** The **recommended** integration is the OpenAI-compatible
+    base `…/compatible-mode/v1` with path `/chat/completions`. A legacy **DashScope-native** HTTP API also
+    exists (`/api/v1/services/aigc/text-generation/generation`, different request/response envelope) and the
+    older SDK-style `/compatible-mode/v1` without the explicit `chat/completions` suffix; these remain
+    available but are **not** what the Gateway targets. The Gateway uses the recommended compatible-mode
+    path only (`provider_spec.dashscope.base_url` + `path`), so the DashScope adapter rides the shared
+    chat-completions dialect — no native-envelope code.
+  - **Workspace-ID.** Requests may carry an optional **`X-DashScope-WorkSpace: <workspace-id>`** header to
+    bill/scope to a specific Model Studio workspace; absent, the account default workspace is used. This is
+    a header-only concern (no body/endpoint change) and, when needed at live time, is injected by the
+    operator transport or via `DASHSCOPE_BASE_URL`-adjacent config — **no Gateway code change required**.
+    It is **not** exercised in P3 (offline/mock) and is tracked as a live-config item (§7).
+  - **Region-bound credentials.** Keys are **region-bound**: an international key used against the CN host
+    (or vice-versa) returns **HTTP 401 `invalid_api_key`**. The Gateway maps 401 → `AuthError` (verified);
+    matching key↔region↔endpoint is a live-config responsibility, UNKNOWN until a sandbox phase.
 - **OpenAI** now *recommends* the Responses API for new projects; Chat Completions remains fully
   documented and supported (tracked as an evolution risk, §7).
 
@@ -37,6 +52,12 @@ Confirmed facts from the 2026-12-15 research that shape the design:
 Produced by the P3 harness (`tests/_harness.py`) and asserted by `tests/test_aig_p3_conformance.py`.
 Every cell below was machine-checked against canned fixtures — **PASS = adapter code conforms to the mocked
 contract**, NOT a live-provider guarantee.
+
+**P3.1 (CTO finding #1):** fixtures are **provider-distinct** (own model id, documented endpoint, finish
+marker, usage encoding, and native error envelope) and assertions are **provider-specific** — exact
+url/method, exact auth scheme with wrong-dialect header absent, exact normalized usage, dialect-correct
+system handling, and each provider's own error-body shape. A fixture reused across providers fails another
+provider's endpoint/dialect/usage check (`test_aig_p3_conformance.py::TestFixturesAreProviderDistinct`).
 
 | Dimension | openai | anthropic | google_gemini | deepseek | dashscope |
 |---|---|---|---|---|---|
@@ -68,6 +89,20 @@ contract**, NOT a live-provider guarantee.
   matrix. Pure stdlib `unittest`; no network, no credential, no spend.
 - The harness reuses the **real** `serialize` / `execution.run_live` / `normalization` code paths — it does
   not re-implement provider logic, so a conformance PASS is evidence about the shipped adapters.
+- **P3.1 (CTO finding #2)** — `tests/test_aig_p31_timeout_cancel.py` covers timeout & cancellation
+  explicitly with four mock transports (`CannedTransport` records invocation; `RaisingTransport`,
+  `CancelThenReturnTransport`, `CooperativeCancelTransport`):
+  - **cancel BEFORE execution** → `run_live` short-circuits and the transport is **never invoked**
+    (asserted via the recording transport) → `TransportCancellationError`.
+  - **cancel DURING execution** → a cooperative transport observes the cancel and aborts mid-flight; the
+    typed error is re-raised unchanged.
+  - **transport returns AFTER cancellation** → the late result is rejected → `TransportCancellationError`.
+  - **timeout mapping vs enforcement** — a transport-signalled `TimeoutError` is **mapped** to
+    `TimeoutError_` (and a non-timeout failure maps to `TransientError`, not a false timeout), while
+    wall-clock **enforcement is delegated** to the transport: the Gateway performs no I/O and hands the
+    per-request budget to the transport via `descriptor.timeout_seconds` (asserted at serialize time and
+    again on the descriptor the transport actually receives). The Gateway does not itself abort a
+    slow-but-silent transport — that is the transport's socket-timeout responsibility.
 
 Full logs: see the P3 build report / `python -m unittest ... -v`.
 
@@ -130,7 +165,10 @@ A real-provider connection phase is eligible for review only when:
 
 - **Provider drift**: model IDs and (OpenAI) the Chat-Completions-vs-Responses recommendation evolve;
   pin + re-verify at live time. Model names from research were inconsistent across cached pages → do not pin.
-- **DashScope region binding**: a key from the wrong region returns 401; live config must match endpoint region.
+- **DashScope region binding + workspace**: a key from the wrong region returns 401 (mapped → `AuthError`);
+  live config must match key↔region↔endpoint (intl vs CN host). Optional `X-DashScope-WorkSpace` header
+  selects a non-default workspace at live time (operator-injected; not exercised in offline P3). Legacy
+  DashScope-native endpoint is intentionally not targeted — recommended compatible-mode path only.
 - **Gemini Vertex**: ADC token path unimplemented; needs `google-auth` + separate design.
 - **Usage/cost fidelity**: token→USD pricing tables not built (AIUsageMeter/P4); costs are `PROVIDER_REPORTED`
   with null USD in P2/P3.

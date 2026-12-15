@@ -38,6 +38,13 @@ def run_live(provider_id: str, spec: ProviderSpec, config, req: AIRequest,
         raise ConfigError(f"{provider_id}: transport does not declare cancellable=True")
     cancel = cancel or threading.Event()
 
+    # Cancellation requested BEFORE the call starts: do not invoke the transport at all. The Gateway's
+    # single cancellation signal is TransportCancellationError (the taxonomy has no separate "cancelled"
+    # type); here it means "the call was cancelled before any provider I/O began".
+    if cancel.is_set():
+        raise TransportCancellationError(
+            f"{provider_id}: cancel was requested before the call started (transport not invoked)")
+
     descriptor = serialize(req, spec, config)   # may raise ConfigError (unsupported feature / cred gap)
 
     try:
