@@ -37,5 +37,9 @@ __all__ = [
     "classify_http_status",
 ]
 
-AIG_PHASE = "AIG-P1"
-AIG_LIVE_IMPLEMENTED = False  # P1 ships NO live execution path.
+AIG_PHASE = "AIG-P2"
+# AIG-P2 implements the request/response flow through an OPERATOR-INJECTED cancellable transport. The
+# Gateway still performs NO network I/O itself and imports NO HTTP client; with no transport, execute()
+# raises ProviderDisabledError (inert). No Production activation is authorized.
+AIG_LIVE_IMPLEMENTED = True
+AIG_LIVE_REQUIRES_INJECTED_TRANSPORT = True  # Gateway never does I/O on its own; transport is external.

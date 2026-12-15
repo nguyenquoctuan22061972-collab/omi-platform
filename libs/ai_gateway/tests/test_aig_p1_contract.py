@@ -10,9 +10,11 @@ from libs.ai_gateway.contract import AIRequest, AIResponse, ToolSpec  # noqa: E4
 
 
 class TestPackageImport(unittest.TestCase):
-    def test_import_ok_and_inert_markers(self):
-        self.assertEqual(gw.AIG_PHASE, "AIG-P1")
-        self.assertFalse(gw.AIG_LIVE_IMPLEMENTED)  # P1 ships no live path
+    def test_import_ok_and_phase_markers(self):
+        # AIG-P2: the live request/response flow is implemented, but only via an injected transport.
+        self.assertEqual(gw.AIG_PHASE, "AIG-P2")
+        self.assertTrue(gw.AIG_LIVE_IMPLEMENTED)
+        self.assertTrue(gw.AIG_LIVE_REQUIRES_INJECTED_TRANSPORT)  # Gateway performs no I/O on its own
 
 
 class TestContract(unittest.TestCase):

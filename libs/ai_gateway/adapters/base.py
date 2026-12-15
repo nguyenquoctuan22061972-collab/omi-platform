@@ -21,6 +21,8 @@ from ..contract import AIRequest, AIResponse
 from ..errors import ProviderDisabledError, ConfigError
 from ..transport import AITransport, is_cancellable
 from .. import provider_env  # single source of truth for auth/availability (P1.1/P1.2 sync)
+from .. import provider_spec  # per-provider protocol spec (AIG-P2)
+from ..execution import run_live  # live execution engine (AIG-P2)
 
 
 class AIAdapter:
@@ -54,10 +56,20 @@ class AIAdapter:
             return None
         return self.config.get(self.model_env) or None
 
+    def spec(self) -> "provider_spec.ProviderSpec":
+        """The provider protocol spec (dialect, endpoint, auth) for this adapter's canonical id."""
+        return provider_spec.spec_for(self.canonical)
+
     def capabilities(self) -> Dict[str, Any]:
-        """Honest default: nothing proven. A real adapter verifies these against recorded fixtures (P2+)."""
-        return {"streaming": False, "tools": False, "multimodal": False,
-                "reasoning": False, "usage_fields": []}
+        """Honest AIG-P2 capabilities: what the ADAPTER CODE implements, verified by MOCK tests only —
+        NOT verified against a live provider. Unsupported features are reported False, never simulated."""
+        return {"streaming": False,          # not implemented in P2 (serialize refuses stream=True)
+                "tools": True,               # request/response tool shape implemented (mock-verified)
+                "multimodal": False,         # text-only messages in P2 (serialize refuses non-text)
+                "reasoning": False,          # not modeled in P2
+                "usage_fields": ["input_tokens", "output_tokens", "total_tokens", "cached_input_tokens"],
+                "verified": "mock-only",     # no live provider call has validated these
+                "dialect": self.spec().dialect}
 
     def health(self) -> Dict[str, Any]:
         return {"adapter": self.name, "canonical": self.canonical,
@@ -79,23 +91,25 @@ class AIAdapter:
 
     def execute(self, req: AIRequest, transport: Optional[AITransport] = None,
                 cancel: Any = None) -> AIResponse:
-        """Execute a real call via an injected cancellable transport.
+        """Execute one call via an operator-injected cancellable transport (AIG-P2).
 
-        AIG-P1 is INERT: no transport is ever supplied, so this always raises here. The guard order matches
-        the proven Kalodata pattern (refuse before any attempt). No HTTP is performed and none is imported.
+        Guard order (preserved from P1, mirrors the proven Kalodata pattern — refuse before any attempt):
+          * transport is None            -> ProviderDisabledError (Gateway stays inert without a transport)
+          * transport not cancellable    -> ConfigError (refused)
+        With a cancellable transport, AIG-P2 performs the real request/response flow: serialize the request,
+        hand the descriptor to the transport (which does the I/O — the Gateway imports NO HTTP client),
+        then normalize the response or map the error. No credential or network is used by the Gateway here;
+        in tests the transport is a mock returning canned bodies.
         """
         if transport is None:
             raise ProviderDisabledError(
-                f"{self.name}: no transport injected — the AI Gateway is inert in AIG-P1. Live provider "
-                f"execution requires an operator-wired cancellable transport, approved budget and verified "
-                f"endpoint spec, authorized only in a later phase (AIG-P2+).")
+                f"{self.name}: no transport injected — the Gateway performs no I/O itself. Live execution "
+                f"requires an operator-wired cancellable transport (and, for real use, approved budget and "
+                f"a verified endpoint). Not activated in Production.")
         if not is_cancellable(transport):
             raise ConfigError(
                 f"{self.name}: transport does not declare cancellable=True — refused for live execution.")
-        # P1 ships NO live request/response implementation. Even with a (hypothetical) transport, execution
-        # is not implemented until its phase is authorized.
-        raise ProviderDisabledError(
-            f"{self.name}: live execution not implemented in AIG-P1 (contract/skeleton only).")
+        return run_live(self.name, self.spec(), self.config, req, transport, cancel)
 
 
 class OpenAIGatewayAdapter(AIAdapter):

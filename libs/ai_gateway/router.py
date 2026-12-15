@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Mapping, Optional
 from libs.ai_router.router import AIRouter, RoutingPolicy  # read-only use; never mutated
 
 from . import provider_env  # single source of truth for availability (shared with the adapters)
+from .errors import ConfigError, ProviderDisabledError
 
 # Canonical provider ids owned by the Gateway (design §R1 / Addendum Exhibit B).
 CANONICAL_IDS = ("openai", "anthropic", "google_gemini", "deepseek", "dashscope")
@@ -139,5 +140,24 @@ class GatewayRouter:
             "order": list(self.order),
             "ready": bool(primary),
             "gemini_auth_mode": self.gemini_auth_mode(),
-            "note": "gateway routing dry-run — AIG-P1 inert; no API call; execution not implemented",
+            "note": "gateway routing dry-run — plan only; live call requires GatewayRouter.execute(...)",
         }
+
+    def adapter_for(self, canonical: str):
+        """Construct the inert adapter instance for a canonical id (built from this router's env)."""
+        if canonical not in CANONICAL_IDS:
+            raise ConfigError(f"unknown canonical provider id: {canonical!r}")
+        from .adapters.base import GATEWAY_ADAPTERS  # local import avoids any import-time cycle
+        return GATEWAY_ADAPTERS[self.adapter_name(canonical)](self.env)
+
+    def execute(self, request: Any, transport: Any, cancel: Any = None):
+        """Route `request` (an AIRequest; request.provider is a canonical id) to its adapter and execute
+        it through the operator-injected cancellable `transport` (AIG-P2). The Gateway performs no I/O
+        itself. Refuses an unknown or unconfigured provider before any transport call."""
+        canonical = getattr(request, "provider", None)
+        if canonical not in CANONICAL_IDS:
+            raise ConfigError(f"request.provider must be a canonical id; got {canonical!r}")
+        if not self.available(canonical):
+            raise ProviderDisabledError(
+                f"{canonical}: not configured (missing credentials) — refused before any transport call")
+        return self.adapter_for(canonical).execute(request, transport=transport, cancel=cancel)

@@ -66,7 +66,11 @@ class TestNoHttpImports(unittest.TestCase):
 class _FakeCancellable:
     cancellable = True
     def __call__(self, request, cancel):
-        return AIRawResponse(status=200, body={})
+        # AIG-P2: a well-formed OpenAI-compatible body so execute() can normalize it offline.
+        return AIRawResponse(status=200, body={
+            "id": "resp_1", "model": "gpt-x",
+            "choices": [{"message": {"content": "hi"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}})
 
 
 class _FakeNonCancellable:
@@ -81,7 +85,7 @@ class TestExecuteIsInert(unittest.TestCase):
                              messages=[{"role": "user", "content": "hi"}])
         self.adapter = OpenAIGatewayAdapter({"OPENAI_API_KEY": "k", "OPENAI_MODEL": "gpt-x"})
 
-    def test_no_transport_raises(self):  # acceptance #6 (no network: no call path)
+    def test_no_transport_raises(self):  # still inert without a transport (Gateway does no I/O itself)
         with self.assertRaises(ProviderDisabledError):
             self.adapter.execute(self.req, transport=None)
 
@@ -89,10 +93,13 @@ class TestExecuteIsInert(unittest.TestCase):
         with self.assertRaises(ConfigError):
             self.adapter.execute(self.req, transport=_FakeNonCancellable(), cancel=threading.Event())
 
-    def test_even_cancellable_transport_not_implemented_in_p1(self):
-        # Proves P1 ships NO live path even if a (fake) cancellable transport were injected.
-        with self.assertRaises(ProviderDisabledError):
-            self.adapter.execute(self.req, transport=_FakeCancellable(), cancel=threading.Event())
+    def test_cancellable_transport_executes_in_p2(self):
+        # AIG-P2 implements the live flow through an injected (here MOCKED) cancellable transport — no real
+        # network, no credential. The response is normalized and correctly labelled live.
+        resp = self.adapter.execute(self.req, transport=_FakeCancellable(), cancel=threading.Event())
+        self.assertTrue(resp.is_live)
+        self.assertEqual(resp.text, "hi")
+        self.assertEqual(resp.finish_reason, "stop")
 
     def test_dry_run_is_not_live(self):
         resp = self.adapter.dry_run(self.req)
