@@ -87,6 +87,9 @@ class GatewayRouter:
         return derived
 
     # ---- availability (shared contract; mirrors AIRouter for the 4 known providers) ----
+    # P1.2 fix #1: availability is CREDENTIAL-ONLY and is the EXACT predicate every adapter's
+    # is_configured() uses (provider_env.is_available) for all five providers. The per-request model name
+    # is request-level (AIRequest.model); *_MODEL env vars are optional defaults, never an availability gate.
     def available(self, canonical: str) -> bool:
         return provider_env.is_available(canonical, self.env)
 
