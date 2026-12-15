@@ -152,8 +152,17 @@ class AIUsageMeter:
 
     def commit(self, token: str, *, actual_usd: Optional[float] = None,
                usage: Optional[Dict[str, Any]] = None) -> None:
-        """Reconcile as BILLED (success). actual_usd defaults to the reserved estimate."""
+        """Reconcile as BILLED (success). actual_usd defaults to the reserved estimate.
+
+        P1.1 fix #4: when actual_usd is supplied it must be a finite number >= 0. It is validated BEFORE
+        the reservation is popped, so an invalid value (negative / NaN / +/-Infinity / bool) is rejected
+        WITHOUT losing the reservation — the caller can retry commit with a valid value or settle it.
+        """
         with self._lock:
+            if actual_usd is not None and not _finite_nonneg(actual_usd):
+                raise ConfigError(
+                    f"invalid actual_usd: {actual_usd!r} "
+                    f"(reject negative/NaN/Infinity/bool; must be a finite number >= 0)")
             r = self._pop(token)
             if r is None:
                 return

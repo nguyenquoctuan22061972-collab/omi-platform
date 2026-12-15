@@ -1,10 +1,17 @@
-"""AFFOS AI Gateway — GatewayRouter (composition over the existing AIRouter) (AIG-P1).
+"""AFFOS AI Gateway — GatewayRouter (composition over the existing AIRouter) (AIG-P1 / P1.1).
 
 R1.1 §R1 decision: GatewayRouter COMPOSITION (not Option A, not subclass-mutation). GatewayRouter HOLDS an
 `AIRouter` instance and keeps it as the routing policy/order authority for the four providers it already
 knows. The Gateway adds (a) availability for canonical providers — including deepseek/dashscope that
-`AIRouter.available()` would reject — from its OWN env-contract table, and (b) a place for provider
-execution (which AIRouter does not have; `AIRouter.route()` is dry-run only).
+`AIRouter.available()` would reject — from a shared env-contract (provider_env), and (b) a place for
+provider execution (which AIRouter does not have; `AIRouter.route()` is dry-run only).
+
+P1.1 CTO fix #1: the Gateway now TRULY defers to AIRouter's policy for the providers AIRouter knows.
+The default canonical order is DERIVED from `airouter.policy.order` (mapped to canonical ids, de-duplicated),
+with the canonical-only providers (deepseek, dashscope) appended afterwards. So if the wrapped AIRouter is
+constructed with a custom RoutingPolicy order, the Gateway's select()/fallback_chain() honor it.
+`route()` also forwards the wrapped router's retries/timeout. Availability for the four shared providers is
+the SAME predicate the router would apply (provider_env mirrors AIRouter.PROVIDERS for them).
 
 This module NEVER modifies `libs/ai_router/router.py`, its `PROVIDERS` dict, or the wrapped AIRouter's
 policy. It only READS them. Importing this module has no side effects.
@@ -15,21 +22,18 @@ from typing import Any, Dict, List, Mapping, Optional
 
 from libs.ai_router.router import AIRouter, RoutingPolicy  # read-only use; never mutated
 
+from . import provider_env  # single source of truth for availability (shared with the adapters)
+
 # Canonical provider ids owned by the Gateway (design §R1 / Addendum Exhibit B).
 CANONICAL_IDS = ("openai", "anthropic", "google_gemini", "deepseek", "dashscope")
 
-# Default Gateway policy order (mirrors AIRouter's spirit; new providers appended).
+# Fallback canonical order used only for providers the wrapped AIRouter does NOT know (deepseek,
+# dashscope), and as the base when a policy has no known-provider entries. The RELATIVE order of the
+# four shared providers is taken from the wrapped AIRouter's policy (see _derive_order).
 CANONICAL_ORDER: List[str] = ["openai", "anthropic", "google_gemini", "deepseek", "dashscope"]
 
-# Availability env-contract. Each canonical maps to a list of ALTERNATIVE key-sets; the provider is
-# available if ANY alternative is fully present. google_gemini carries BOTH auth modes (CEO decision D3).
-CANONICAL_ENV: Dict[str, List[List[str]]] = {
-    "openai": [["OPENAI_API_KEY"]],
-    "anthropic": [["ANTHROPIC_API_KEY"]],
-    "google_gemini": [["GEMINI_API_KEY"], ["GCP_PROJECT", "GCP_LOCATION", "VERTEX_MODEL"]],  # D3: dual auth
-    "deepseek": [["DEEPSEEK_API_KEY"]],
-    "dashscope": [["DASHSCOPE_API_KEY"]],
-}
+# Availability env-contract (shared, single source). google_gemini carries BOTH auth modes (D3).
+CANONICAL_ENV: Dict[str, List[List[str]]] = provider_env.CANONICAL_ENV
 
 # Canonical → registry adapter name (always ai.-prefixed).
 ADAPTER_NAME: Dict[str, str] = {
@@ -43,6 +47,11 @@ ROUTER_KEYS: Dict[str, List[str]] = {
     "deepseek": [], "dashscope": [],
 }
 
+# AIRouter policy-order key → canonical id (reverse of ROUTER_KEYS; gemini & vertex both → google_gemini).
+_ROUTER_KEY_TO_CANONICAL: Dict[str, str] = {
+    "openai": "openai", "claude": "anthropic", "gemini": "google_gemini", "vertex": "google_gemini",
+}
+
 
 class GatewayRouter:
     """Compose over an AIRouter; add canonical availability + a (future) execution tier. Inert in P1."""
@@ -53,33 +62,43 @@ class GatewayRouter:
         self.env = dict(env or {})
         # Composition: hold an AIRouter; it stays the policy authority for its four known providers.
         self.airouter = airouter or AIRouter(env=self.env)
-        self.order = list(order) if order is not None else list(CANONICAL_ORDER)
+        # Order: honor the wrapped AIRouter's policy order for shared providers unless explicitly overridden.
+        self.order = list(order) if order is not None else self._derive_order()
 
-    # ---- availability (Gateway-owned; does NOT consult router.PROVIDERS) ----
+    def _derive_order(self) -> List[str]:
+        """Canonical order DERIVED from the wrapped AIRouter's policy order (fix #1: true delegation).
+
+        Walk `airouter.policy.order`, map each router key to its canonical id (de-duplicated), then append
+        any canonical the router does not know (deepseek, dashscope) in CANONICAL_ORDER. This makes the
+        Gateway follow the router's policy/order for the providers the router owns.
+        """
+        derived: List[str] = []
+        try:
+            router_order = list(self.airouter.policy.order)
+        except Exception:
+            router_order = []
+        for rk in router_order:
+            c = _ROUTER_KEY_TO_CANONICAL.get(rk)
+            if c and c not in derived:
+                derived.append(c)
+        for c in CANONICAL_ORDER:
+            if c not in derived:
+                derived.append(c)
+        return derived
+
+    # ---- availability (shared contract; mirrors AIRouter for the 4 known providers) ----
     def available(self, canonical: str) -> bool:
-        alts = CANONICAL_ENV.get(canonical, [])
-        for keyset in alts:
-            if keyset and all(self.env.get(k) for k in keyset):
-                return True
-        return False
+        return provider_env.is_available(canonical, self.env)
 
     def gemini_auth_mode(self) -> Optional[str]:
         """D3 reporting: which Gemini auth path(s) are configured (config-separated)."""
-        studio = bool(self.env.get("GEMINI_API_KEY"))
-        vertex = all(self.env.get(k) for k in ("GCP_PROJECT", "GCP_LOCATION", "VERTEX_MODEL"))
-        if studio and vertex:
-            return "both"
-        if studio:
-            return "ai_studio"
-        if vertex:
-            return "vertex_adc"
-        return None
+        return provider_env.gemini_auth_mode(self.env)
 
     def adapter_name(self, canonical: str) -> str:
         return ADAPTER_NAME[canonical]
 
     def select(self) -> Optional[str]:
-        """First canonical in policy order that is available."""
+        """First canonical in policy order (derived from AIRouter) that is available."""
         for c in self.order:
             if self.available(c):
                 return c
@@ -88,14 +107,17 @@ class GatewayRouter:
     def fallback_chain(self) -> List[str]:
         return [c for c in self.order if self.available(c)]
 
+    def delegated_router_order(self) -> List[str]:
+        """The canonical order the WRAPPED AIRouter policy implies — provenance for fix #1 (read-only)."""
+        return self._derive_order()
+
     def delegated_router_primary(self) -> Optional[str]:
         """What the WRAPPED AIRouter would select, mapped to a canonical id — provenance only, read-only.
         Confirms the Gateway defers to AIRouter policy for the providers AIRouter knows."""
         r = self.airouter.select()
         if r is None:
             return None
-        inv = {"openai": "openai", "claude": "anthropic", "gemini": "google_gemini", "vertex": "google_gemini"}
-        return inv.get(r)
+        return _ROUTER_KEY_TO_CANONICAL.get(r)
 
     def route(self, prompt_or_request: Any) -> Dict[str, Any]:
         """Return a DRY-RUN plan. No HTTP, no provider call, no execution (AIG-P1 is inert)."""
@@ -111,6 +133,7 @@ class GatewayRouter:
             "fallback_adapters": [self.adapter_name(c) for c in chain[1:]],
             "retries": policy.retries,
             "timeout_s": policy.timeout_s,
+            "order": list(self.order),
             "ready": bool(primary),
             "gemini_auth_mode": self.gemini_auth_mode(),
             "note": "gateway routing dry-run — AIG-P1 inert; no API call; execution not implemented",

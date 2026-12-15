@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Mapping, Optional
 from ..contract import AIRequest, AIResponse
 from ..errors import ProviderDisabledError, ConfigError
 from ..transport import AITransport, is_cancellable
+from .. import provider_env  # single source of truth for auth/availability (P1.1 sync)
 
 
 class AIAdapter:
@@ -93,10 +94,28 @@ class AnthropicGatewayAdapter(AIAdapter):
 class GeminiGatewayAdapter(AIAdapter):
     name = "ai.gemini"
     canonical = "google_gemini"
-    # D3 (CEO): dual auth, config-separated. Availability is satisfied by EITHER an AI-Studio key OR the
-    # Vertex ADC trio; see router.available(). required_env lists the AI-Studio path for is_configured();
-    # the Vertex path is validated in the router's availability logic.
-    required_env = ["GEMINI_API_KEY", "GEMINI_MODEL"]
+    # D3 (CEO): dual auth, config-separated. P1.1 fix #3: is_configured() is kept in EXACT sync with
+    # router availability via the shared provider_env contract — it is satisfied by EITHER the AI-Studio
+    # key OR the Vertex ADC trio. required_env is the UNION of both paths' keys so __init__ captures them
+    # for health/missing reporting; the either/or decision lives in auth_mode()/is_configured().
+    required_env = list(dict.fromkeys(
+        provider_env.GEMINI_AI_STUDIO_KEYS + provider_env.GEMINI_VERTEX_ADC_KEYS))
+
+    def auth_mode(self) -> Optional[str]:
+        """Which Gemini auth path(s) are configured: 'ai_studio' | 'vertex_adc' | 'both' | None."""
+        return provider_env.gemini_auth_mode(self.config)
+
+    def is_configured(self) -> bool:
+        # EITHER auth path suffices — identical predicate to GatewayRouter.available("google_gemini").
+        return self.auth_mode() is not None
+
+    def health(self) -> Dict[str, Any]:
+        h = super().health()  # super() already consults this class's is_configured() override
+        mode = self.auth_mode()
+        h["auth_mode"] = mode
+        h["missing_env"] = [] if mode is not None else [
+            "GEMINI_API_KEY (AI Studio) OR GCP_PROJECT+GCP_LOCATION+VERTEX_MODEL (Vertex ADC)"]
+        return h
 
 
 class DeepSeekGatewayAdapter(AIAdapter):
