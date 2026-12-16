@@ -6,11 +6,17 @@ MOCK transports and canned provider bodies. No network, no real credential, no s
 returns a structured report with one PASS/FAIL per verification dimension; the P3 test asserts every
 dimension passes for all five providers and prints the matrix into the test log.
 
-AIG-P3.1 (CTO review): fixtures are now provider-DISTINCT — each carries its own model id, documented
-endpoint, success-body shape, finish marker, usage encoding and error-body shape — and the assertions are
+AIG-P3.1/P3.2 (CTO review): fixtures are provider-DISTINCT — each carries its own model id, documented
+endpoint, success-body shape, finish marker, usage encoding and error-body payload — and the assertions are
 provider-SPECIFIC (exact url/method, exact auth scheme + version, exact normalized usage, dialect-correct
-system handling). Two providers passing no longer means they share one generic fixture: a reused fixture
-would fail another provider's endpoint/dialect/usage checks.
+system handling). A reused fixture would fail another provider's endpoint/dialect/usage checks.
+
+IMPORTANT ACCURACY NOTE (P3.2 finding #1): there are exactly TWO error-envelope *schemas*, not five —
+`chat_completions` (`{"error": {"message": ...}}`, shared by OpenAI, DeepSeek, DashScope and Gemini's
+OpenAI-compatible endpoint) and `anthropic` (`{"type": "error", "error": {...}}`). The per-provider error
+fixtures below differ in their *payload content* (messages/codes/type labels) for realism — distinct
+payloads are NOT distinct schemas and do NOT imply full protocol parity. The four OpenAI-compatible
+providers genuinely share one envelope structure; only Anthropic's schema differs.
 """
 from __future__ import annotations
 
@@ -78,6 +84,29 @@ class CooperativeCancelTransport:
         raise TransportCancellationError("transport aborted mid-flight on observed cancel")
 
 
+class BlockingCancellableTransport:
+    """Transport that BLOCKS inside the call until cancellation is requested by another thread — for a
+    REAL concurrent-cancellation test (P3.2 finding #2). It signals `started` when it enters the call,
+    waits on the shared `cancel` Event (bounded so a test never hangs forever), records that it observed
+    the cancel, then returns a LATE response. run_live must reject that late result with
+    TransportCancellationError — proving no post-cancel response is accepted."""
+    cancellable = True
+    def __init__(self, status: int, body: Any, started: "threading.Event", wait_timeout: float = 5.0):
+        self.status, self.body = status, body
+        self.started = started
+        self.wait_timeout = wait_timeout
+        self.called = False
+        self.observed_cancel = False
+        self.returned_late = False
+    def __call__(self, descriptor, cancel):
+        self.called = True
+        self.started.set()                       # tell the controller the call is in-flight
+        cancel.wait(self.wait_timeout)           # block until cancellation (or bounded timeout)
+        self.observed_cancel = cancel.is_set()
+        self.returned_late = True                # a transport that ignored the abort returns anyway
+        return AIRawResponse(status=self.status, body=self.body)
+
+
 # ---- fixtures ----
 
 @dataclass
@@ -124,8 +153,10 @@ _ANTHROPIC_OK = {"id": "msg_01anthropic", "model": _MODELS["anthropic"], "stop_r
                  "usage": {"input_tokens": 3, "output_tokens": 4, "cache_read_input_tokens": 1}}
 _ANTHROPIC_USAGE = {"input_tokens": 3, "output_tokens": 4, "total_tokens": 7, "cached_input_tokens": 1}
 
-# Provider-DISTINCT error-body shapes, so error-message extraction is proven against each provider's real
-# envelope rather than one shared stub. All must still map by HTTP status and never leak the credential.
+# Per-provider error-body PAYLOADS (content differs for realism). The four OpenAI-compatible providers
+# SHARE one envelope schema ({"error": {"message": ...}}); only Anthropic's schema differs
+# ({"type": "error", "error": {...}}). Distinct payloads != distinct schemas (P3.2 finding #1). All must
+# still map by HTTP status and never leak the credential.
 _OPENAI_ERRS = {401: {"error": {"message": "Incorrect API key provided", "type": "invalid_request_error"}},
                 403: {"error": {"message": "forbidden", "type": "permission_error"}},
                 429: {"error": {"message": "Rate limit reached", "type": "rate_limit_error"}},

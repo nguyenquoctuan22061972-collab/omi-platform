@@ -59,8 +59,10 @@ class TestConformanceDetailsSpotCheck(unittest.TestCase):
 
 
 class TestFixturesAreProviderDistinct(unittest.TestCase):
-    """AIG-P3.1 finding #1: prove fixtures are NOT identical stubs — each carries its own endpoint,
-    dialect, model id, auth scheme and error envelope — so a conformance PASS is per-provider evidence."""
+    """Prove fixtures are NOT identical stubs — each carries its own endpoint, dialect, model id and auth
+    scheme — so a conformance PASS is per-provider evidence. NOTE (P3.2 finding #1): distinctness is about
+    endpoint/dialect/model/auth/payload, NOT error-envelope *schema* — the four OpenAI-compatible providers
+    deliberately SHARE one envelope schema; see TestErrorEnvelopeSchemaFamilies."""
 
     def setUp(self):
         self.fx = fixtures()
@@ -85,16 +87,42 @@ class TestFixturesAreProviderDistinct(unittest.TestCase):
         self.assertEqual(self.fx["anthropic"].forbidden_header, "Authorization")
         self.assertEqual(spec_for("anthropic").dialect, DIALECT_ANTHROPIC)
 
-    def test_error_envelopes_are_provider_specific(self):
-        # Anthropic uses the native {"type":"error","error":{...}} envelope; OpenAI-dialect providers do not.
-        self.assertEqual(self.fx["anthropic"].error_bodies[401].get("type"), "error")
-        for p in ("openai", "deepseek", "dashscope", "google_gemini"):
-            self.assertNotIn("type", self.fx[p].error_bodies[401])
-        # DashScope's region-bound-key signal is encoded in its 401 body.
-        self.assertIn("invalid_api_key", str(self.fx["dashscope"].error_bodies[401]))
-
     def test_dashscope_fixture_uses_compatible_mode_endpoint(self):
         self.assertIn("/compatible-mode/v1/chat/completions", self.fx["dashscope"].expected_url)
+
+
+class TestErrorEnvelopeSchemaFamilies(unittest.TestCase):
+    """P3.2 finding #1 — accuracy: there are exactly TWO error-envelope SCHEMAS, not five. The four
+    OpenAI-compatible providers share one schema ({"error": {"message": ...}}); only Anthropic's schema
+    differs ({"type": "error", "error": {...}}). Per-provider fixtures differ in PAYLOAD content only —
+    distinct payloads are not distinct schemas and do not imply protocol parity."""
+
+    def setUp(self):
+        self.fx = fixtures()
+
+    def test_openai_compatible_providers_share_one_envelope_schema(self):
+        for p in ("openai", "deepseek", "dashscope", "google_gemini"):
+            for status in (401, 403, 429, 408, 500, 400):
+                body = self.fx[p].error_bodies[status]
+                self.assertNotIn("type", body, f"{p} {status} must use the shared OpenAI envelope")
+                self.assertIsInstance(body.get("error"), dict, f"{p} {status} error dict")
+                self.assertIn("message", body["error"], f"{p} {status} error.message")
+
+    def test_anthropic_schema_is_the_only_different_one(self):
+        for status in (401, 403, 429, 408, 500, 400):
+            body = self.fx["anthropic"].error_bodies[status]
+            self.assertEqual(body.get("type"), "error")           # native wrapper
+            self.assertIsInstance(body.get("error"), dict)
+            self.assertIn("message", body["error"])
+
+    def test_payloads_differ_in_content_not_schema(self):
+        # Content realism: the shared-schema providers carry different 401 messages/codes...
+        msgs = {p: self.fx[p].error_bodies[401]["error"]["message"]
+                for p in ("openai", "deepseek", "dashscope", "google_gemini")}
+        self.assertEqual(len(set(msgs.values())), 4, f"401 payloads should differ in content: {msgs}")
+        # ...but that is payload content, not a schema difference (asserted above). DashScope's
+        # region/key-mismatch signal is a payload detail, not a distinct envelope.
+        self.assertIn("invalid_api_key", str(self.fx["dashscope"].error_bodies[401]))
 
 
 if __name__ == "__main__":

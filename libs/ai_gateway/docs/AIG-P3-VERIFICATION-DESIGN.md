@@ -18,7 +18,7 @@ Evidence tag `[I]` = official-documentation reference (not a repo fact).
 | Anthropic / Claude | Messages (native) | `POST /v1/messages` (`api.anthropic.com`) | `x-api-key` + `anthropic-version` | platform.claude.com/docs/en/api/versioning · docs.anthropic.com/en/api/messages |
 | Google Gemini | OpenAI-compatible | `POST /chat/completions` (`generativelanguage.googleapis.com/v1beta/openai/`) | `Authorization: Bearer` (AI-Studio key) | ai.google.dev/gemini-api/docs/openai |
 | DeepSeek | Chat Completions | `POST /chat/completions` (`api.deepseek.com` / `/v1`) | `Authorization: Bearer` | api-docs.deepseek.com/api/create-chat-completion · /quick_start |
-| Alibaba DashScope (intl) | OpenAI-compatible | **recommended:** `POST /compatible-mode/v1/chat/completions` (intl: `dashscope-intl.aliyuncs.com`; CN: `dashscope.aliyuncs.com`) | `Authorization: Bearer` (+ optional `X-DashScope-WorkSpace: <workspace-id>`) | alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope |
+| Alibaba DashScope (intl) | OpenAI-compatible | `POST /compatible-mode/v1/chat/completions`. Shared host (legacy, still works): `dashscope-intl.aliyuncs.com` (Singapore) / `dashscope.aliyuncs.com` (Beijing). Recommended migration: workspace-specific host `{WorkspaceId}.<region>.maas.aliyuncs.com` | `Authorization: Bearer` | alibabacloud.com/help/en/model-studio/qwen-api-via-openai-chat-completions |
 
 Confirmed facts from the 2026-12-15 research that shape the design:
 - **Anthropic** latest version header is **`2026-10-21`** (legacy `2023-06-01` still accepted). Matches
@@ -26,22 +26,31 @@ Confirmed facts from the 2026-12-15 research that shape the design:
 - **Gemini Vertex AI** variant supports **Google Cloud Auth only (no API key)** → confirms the AIG-P2
   honest gap (no ADC token minted in-Gateway).
 - **DeepSeek** exposes both a bare base and an OpenAI-compat `/v1` base (we use `/v1`).
-- **DashScope** (Alibaba Model Studio) `[I]`, access 2026-12-15:
-  - **Endpoint config — recommended vs legacy.** The **recommended** integration is the OpenAI-compatible
-    base `…/compatible-mode/v1` with path `/chat/completions`. A legacy **DashScope-native** HTTP API also
-    exists (`/api/v1/services/aigc/text-generation/generation`, different request/response envelope) and the
-    older SDK-style `/compatible-mode/v1` without the explicit `chat/completions` suffix; these remain
-    available but are **not** what the Gateway targets. The Gateway uses the recommended compatible-mode
-    path only (`provider_spec.dashscope.base_url` + `path`), so the DashScope adapter rides the shared
-    chat-completions dialect — no native-envelope code.
-  - **Workspace-ID.** Requests may carry an optional **`X-DashScope-WorkSpace: <workspace-id>`** header to
-    bill/scope to a specific Model Studio workspace; absent, the account default workspace is used. This is
-    a header-only concern (no body/endpoint change) and, when needed at live time, is injected by the
-    operator transport or via `DASHSCOPE_BASE_URL`-adjacent config — **no Gateway code change required**.
-    It is **not** exercised in P3 (offline/mock) and is tracked as a live-config item (§7).
-  - **Region-bound credentials.** Keys are **region-bound**: an international key used against the CN host
-    (or vice-versa) returns **HTTP 401 `invalid_api_key`**. The Gateway maps 401 → `AuthError` (verified);
-    matching key↔region↔endpoint is a live-config responsibility, UNKNOWN until a sandbox phase.
+- **DashScope** (Alibaba Model Studio / Bailian), OpenAI-compatible Chat Completions `[I]`. Source:
+  alibabacloud.com/help/en/model-studio/qwen-api-via-openai-chat-completions (page "Last Updated: Dec 15,
+  2026"; fetched 2026-12-16). Corrected in P3.2 from the prior (imprecise) P3.1 note:
+  - **Path is unchanged across hosts:** `POST /compatible-mode/v1/chat/completions`. Only the host differs.
+  - **Legacy shared host — still available.** The existing shared domains `dashscope-intl.aliyuncs.com`
+    (Singapore/international) and `dashscope.aliyuncs.com` (Beijing/China) still work: the page states the
+    existing domains "still work as usual." The Gateway's `provider_spec.dashscope` targets the legacy
+    shared **intl** host, so **no endpoint implementation change is required** in P3.2.
+  - **Workspace-specific host — recommended migration target; Workspace ID is in the HOSTNAME.** The
+    recommended host template is **`https://{WorkspaceId}.<region>.maas.aliyuncs.com/compatible-mode/v1`**
+    — the Workspace ID is a **subdomain label in the hostname**, not a path segment and not a header
+    (e.g. Singapore `{WorkspaceId}.ap-southeast-1.maas.aliyuncs.com`, Beijing `{WorkspaceId}.cn-beijing.
+    maas.aliyuncs.com`; the page also lists us-east-1, eu-central-1, ap-northeast-1, cn-hongkong). The page
+    recommends migrating from the shared domains to these per-workspace domains for performance/stability.
+    When an operator opts into a workspace host at live time, it is set via the existing `DASHSCOPE_BASE_URL`
+    override (`provider_spec.endpoint()` already honours it) — **still no code change**.
+  - **No `X-DashScope-WorkSpace` header.** The P3.1 note's claim of an `X-DashScope-WorkSpace` request
+    header selecting the workspace is **withdrawn**: the official OpenAI-compatible page does not document
+    such a header for workspace selection. Workspace selection is done via the workspace-specific **hostname**
+    above, not a header. (The page mentions an unrelated `X-DashScope-DataInspection` header only.)
+  - **Region/key matching.** A key and host should belong to the same region/account. The official page
+    does not state a verbatim "key must match endpoint region" rule, so this is tagged **[I, not verbatim]**
+    and treated as an operator live-config responsibility, UNKNOWN until a sandbox phase. (The earlier
+    specific claim "wrong-region key → 401 `invalid_api_key`" is retained only as a plausible failure mode
+    in the fixture payload, not asserted as documented fact.)
 - **OpenAI** now *recommends* the Responses API for new projects; Chat Completions remains fully
   documented and supported (tracked as an evolution risk, §7).
 
@@ -53,11 +62,18 @@ Produced by the P3 harness (`tests/_harness.py`) and asserted by `tests/test_aig
 Every cell below was machine-checked against canned fixtures — **PASS = adapter code conforms to the mocked
 contract**, NOT a live-provider guarantee.
 
-**P3.1 (CTO finding #1):** fixtures are **provider-distinct** (own model id, documented endpoint, finish
-marker, usage encoding, and native error envelope) and assertions are **provider-specific** — exact
+**P3.1/P3.2 (CTO finding #1):** fixtures are **provider-distinct** (own model id, documented endpoint,
+finish marker, usage encoding, error-body **payload**) and assertions are **provider-specific** — exact
 url/method, exact auth scheme with wrong-dialect header absent, exact normalized usage, dialect-correct
-system handling, and each provider's own error-body shape. A fixture reused across providers fails another
-provider's endpoint/dialect/usage check (`test_aig_p3_conformance.py::TestFixturesAreProviderDistinct`).
+system handling. A fixture reused across providers fails another provider's endpoint/dialect/usage check
+(`TestFixturesAreProviderDistinct`).
+
+**Accuracy correction (P3.2 finding #1):** there are exactly **two error-envelope schemas**, not five.
+`{"error": {"message": …}}` is shared by all four OpenAI-compatible providers (OpenAI, DeepSeek, DashScope,
+Gemini-compat); `{"type": "error", "error": {…}}` is Anthropic's. The per-provider error fixtures differ in
+**payload content** only (realism) — distinct payloads are **not** distinct schemas and do **not** imply full
+protocol parity. Verified by `TestErrorEnvelopeSchemaFamilies` (four providers share one schema; Anthropic
+is the only different one; 401 payload *contents* differ).
 
 | Dimension | openai | anthropic | google_gemini | deepseek | dashscope |
 |---|---|---|---|---|---|
@@ -75,16 +91,18 @@ provider's endpoint/dialect/usage check (`test_aig_p3_conformance.py::TestFixtur
 - **Reasoning params** — not modeled.
 - **Gemini Vertex ADC path** — `execute()` refuses with `ConfigError` before any transport call (no token
   minting without `google-auth`). AI-Studio key path is verified.
-- **Live behavior** (true latency, rate limits, streaming, multimodal, model-ID validity, DashScope region
-  binding) remains **UNKNOWN** until a sandbox/live phase is separately authorized.
+- **Live behavior** (true latency, rate limits, streaming, multimodal, model-ID validity, DashScope
+  region/key matching and workspace-host migration) remains **UNKNOWN** until a sandbox/live phase is
+  separately authorized.
 
 ---
 
 ## 3. Offline / mock test harness
 
 - `tests/_harness.py` — mock transports (`CannedTransport`, `RaisingTransport`,
-  `CancelThenReturnTransport`), per-provider `ProviderFixture`s, and `run_conformance(fixture)` returning a
-  per-dimension PASS/FAIL report + `format_matrix()` for logs.
+  `CancelThenReturnTransport`, `CooperativeCancelTransport`, `BlockingCancellableTransport`), per-provider
+  `ProviderFixture`s, and `run_conformance(fixture)` returning a per-dimension PASS/FAIL report +
+  `format_matrix()` for logs.
 - `tests/test_aig_p3_conformance.py` — asserts every dimension passes for all five providers and prints the
   matrix. Pure stdlib `unittest`; no network, no credential, no spend.
 - The harness reuses the **real** `serialize` / `execution.run_live` / `normalization` code paths — it does
@@ -103,6 +121,12 @@ provider's endpoint/dialect/usage check (`test_aig_p3_conformance.py::TestFixtur
     per-request budget to the transport via `descriptor.timeout_seconds` (asserted at serialize time and
     again on the descriptor the transport actually receives). The Gateway does not itself abort a
     slow-but-silent transport — that is the transport's socket-timeout responsibility.
+- **P3.2 (CTO finding #2)** — `tests/test_aig_p32_concurrent_cancel.py` adds a REAL concurrent-cancellation
+  test using `BlockingCancellableTransport`: the transport blocks inside the call on the shared cancel
+  Event; the Gateway call runs in a **worker thread**; an **independent controller thread** triggers the
+  cancel once the transport signals it is in-flight. The test verifies the transport **observes** the
+  cancel and terminates, the Gateway raises **`TransportCancellationError`**, and the **late response is
+  NOT accepted**. The pre-call and post-cancel tests in P3.1 remain in place.
 
 Full logs: see the P3 build report / `python -m unittest ... -v`.
 
@@ -165,10 +189,12 @@ A real-provider connection phase is eligible for review only when:
 
 - **Provider drift**: model IDs and (OpenAI) the Chat-Completions-vs-Responses recommendation evolve;
   pin + re-verify at live time. Model names from research were inconsistent across cached pages → do not pin.
-- **DashScope region binding + workspace**: a key from the wrong region returns 401 (mapped → `AuthError`);
-  live config must match key↔region↔endpoint (intl vs CN host). Optional `X-DashScope-WorkSpace` header
-  selects a non-default workspace at live time (operator-injected; not exercised in offline P3). Legacy
-  DashScope-native endpoint is intentionally not targeted — recommended compatible-mode path only.
+- **DashScope workspace host + region**: workspace selection is via the **workspace-specific hostname**
+  (`{WorkspaceId}.<region>.maas.aliyuncs.com`), the official recommended migration target — NOT via any
+  request header (the earlier `X-DashScope-WorkSpace` claim is withdrawn, §1). The legacy shared host the
+  Gateway targets still works; migrating is a live-config choice via `DASHSCOPE_BASE_URL` (no code change).
+  Key↔host region matching is an operator live-config responsibility, not a verbatim documented rule
+  (§1, `[I, not verbatim]`); exact live failure modes remain UNKNOWN until a sandbox phase.
 - **Gemini Vertex**: ADC token path unimplemented; needs `google-auth` + separate design.
 - **Usage/cost fidelity**: token→USD pricing tables not built (AIUsageMeter/P4); costs are `PROVIDER_REPORTED`
   with null USD in P2/P3.
