@@ -109,6 +109,14 @@ class Handler(BaseHTTPRequestHandler):
             self._send(503, _json_bytes({"error": "store unavailable", "detail": str(exc)}))
             return None, False
 
+    def _store_or_none(self):
+        """Store if available, else None. Mock read endpoints (e.g. VRE) must not 503 on a DB outage —
+        they still return (audit simply falls back to in-memory metering)."""
+        try:
+            return _get_store()
+        except StoreUnavailable:
+            return None
+
     def do_GET(self):
         from urllib.parse import urlparse, parse_qs
         parsed = urlparse(self.path)
@@ -127,6 +135,19 @@ class Handler(BaseHTTPRequestHandler):
             import revenue_api
             q = {k: v[0] for k, v in parse_qs(parsed.query).items()}
             code, payload = revenue_api.handle_reconcile(q, self.headers, os.environ)
+            self._send(code, _json_bytes(payload))
+        elif parsed.path == "/affos/vre/health":
+            # AFFOS-VRE-001 readiness probe — authenticated; must NOT initialize/resolve a RevenueStore.
+            import vre_api
+            q = {k: v[0] for k, v in parse_qs(parsed.query).items()}
+            code, payload = vre_api.handle_health(q, self.headers, os.environ, store=None)
+            self._send(code, _json_bytes(payload))
+        elif parsed.path == "/affos/vre/status":
+            # AFFOS-VRE-001 Internal API (additive, mock-only, VRE_ENABLED OFF by default). May audit to
+            # the durable store; _store_or_none() yields None on DB outage (in-memory fallback).
+            import vre_api
+            q = {k: v[0] for k, v in parse_qs(parsed.query).items()}
+            code, payload = vre_api.handle_status(q, self.headers, os.environ, store=self._store_or_none())
             self._send(code, _json_bytes(payload))
         else:
             self._send(404, b'{"error":"not found"}')
@@ -157,6 +178,18 @@ class Handler(BaseHTTPRequestHandler):
             import revenue_api
             code, payload = revenue_api.handle_revoke(self._read_body(), self.headers, os.environ,
                                                       store=store)
+            self._send(code, _json_bytes(payload))
+        elif path == "/affos/vre/submit":
+            # AFFOS-VRE-001 render submit (additive, mock-only, VRE_ENABLED OFF by default).
+            import vre_api
+            code, payload = vre_api.handle_submit(self._read_body(), self.headers, os.environ,
+                                                  store=self._store_or_none())
+            self._send(code, _json_bytes(payload))
+        elif path == "/affos/vre/webhook":
+            # AFFOS-VRE-001 render-completion webhook — HMAC signature verified (not JWT), idempotent.
+            import vre_api
+            code, payload = vre_api.handle_webhook(self._read_body(), self.headers, os.environ,
+                                                   store=self._store_or_none())
             self._send(code, _json_bytes(payload))
         else:
             self._send(404, b'{"error":"not found"}')
