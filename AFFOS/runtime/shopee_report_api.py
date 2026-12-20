@@ -107,10 +107,15 @@ def handle_shopee_report(raw_body: bytes, headers: Mapping[str, str],
     if mode != "dry-run":
         return 400, {"error": "mode must be 'dry-run'"}
 
-    # 6. field_map (strict)
+    # 6. field_map (strict) + defensive mapper construction (FIX-02: ValueError -> 400).
+    # Built BEFORE any idempotency reservation so a bad field_map never leaves a pending key.
     fm_err = _validate_field_map(data.get("field_map"))
     if fm_err:
         return 400, {"error": fm_err}
+    try:
+        mapper = ShopeeAffiliateReportMapper(data["field_map"])
+    except ValueError as e:
+        return 400, {"error": f"invalid field_map: {e}"}
 
     # 7. rows: list, non-empty, bounded
     rows = data.get("rows")
@@ -124,6 +129,12 @@ def handle_shopee_report(raw_body: bytes, headers: Mapping[str, str],
     # store is required for a durable report write (fail loud, never silently drop rows)
     if store is None:
         return 503, {"error": "durable store required for report ingestion"}
+
+    # ---- rate limit FIRST (FIX-01) ----
+    # Checked BEFORE reserving an Idempotency-Key, so a 429 never leaves a pending reservation that
+    # would wedge later retries. A retry after the window reserves and processes normally.
+    if rapi._rate_limited((claims or {}).get("sub") or token, rate_store, clock):
+        return 429, {"error": "rate limit exceeded", "retry_after_s": rapi.RATE_WINDOW_S}
 
     # ---- batch idempotency (reused durable store) ----
     idem_key = headers.get("Idempotency-Key") or ""
@@ -140,12 +151,7 @@ def handle_shopee_report(raw_body: bytes, headers: Mapping[str, str],
                          "idempotency_key": idem_key}
         reserved = True
 
-    # ---- rate limit (reused) ----
-    if rapi._rate_limited((claims or {}).get("sub") or token, rate_store, clock):
-        return 429, {"error": "rate limit exceeded", "retry_after_s": rapi.RATE_WINDOW_S}
-
-    # ---- normalize (reused P0 mapper) with per-row isolation ----
-    mapper = ShopeeAffiliateReportMapper(data["field_map"])
+    # ---- normalize (reused P0 mapper; constructed above) with per-row isolation ----
     normalized: List[Dict] = []
     norm_errors = 0
     norm_error_ids: List = []
