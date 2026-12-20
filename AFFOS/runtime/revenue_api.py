@@ -38,7 +38,7 @@ REVENUE_INGEST_PERMISSION = "revenue:ingest"
 REVENUE_READ_PERMISSION = "revenue:read"
 REVENUE_APPROVE_PERMISSION = "revenue:approve"
 
-RECOGNISED_PROVIDERS = ("awin", "impact")
+RECOGNISED_PROVIDERS = ("awin", "impact", "shopee")
 DISABLED_PROVIDERS = ("impact",)
 VALID_MODES = ("dry-run", "live")
 
@@ -122,6 +122,10 @@ def _default_ingest(provider: str, env: Mapping[str, str], start: str, end: str,
         import awin_ingest  # noqa: E402  (reused entrypoint)
         return awin_ingest.run_ingestion(env, start=start, end=end, approved=approved,
                                          transport=transport)
+    if provider == "shopee":
+        import shopee_ingest  # noqa: E402  (reused P2 gated entrypoint; STOP-only, no live client)
+        return shopee_ingest.run_ingestion(env, start=start, end=end, approved=approved,
+                                           transport=transport)
     import impact_ingest  # noqa: E402  (unreached: impact disabled earlier)
     return impact_ingest.run_ingestion(env, start=start, end=end, approved=approved,
                                        transport=transport)
