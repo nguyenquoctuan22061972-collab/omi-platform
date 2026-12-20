@@ -179,6 +179,15 @@ class Handler(BaseHTTPRequestHandler):
             code, payload = revenue_api.handle_revoke(self._read_body(), self.headers, os.environ,
                                                       store=store)
             self._send(code, _json_bytes(payload))
+        elif path == "/affos/revenue/report/shopee":
+            # P3-3b Shopee report-push ingestion (additive, DRY-RUN only; no transport/LIVE client).
+            store, ok = self._resolve_store()
+            if not ok:
+                return
+            import shopee_report_api
+            code, payload = shopee_report_api.handle_shopee_report(self._read_body(), self.headers,
+                                                                   os.environ, store=store)
+            self._send(code, _json_bytes(payload))
         elif path == "/affos/vre/submit":
             # AFFOS-VRE-001 render submit (additive, mock-only, VRE_ENABLED OFF by default).
             import vre_api
