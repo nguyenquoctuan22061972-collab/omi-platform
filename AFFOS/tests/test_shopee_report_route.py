@@ -157,6 +157,46 @@ class TestE(Base):
     def test_E9_wrong_provider_400(self):
         self.assertEqual(self._admin(_body(provider="awin"))[0], 400)
 
+    def test_E11_rate_limit_leaves_no_pending_key(self):
+        # FIX-01: 429 must not leave a pending reservation that wedges retries.
+        self.rate["svc-1"] = [1000.0] * 30
+        h = {"Authorization": _tok(["Admin"]), "Idempotency-Key": "rk"}
+        code, _ = self._call(h, _body(rows=[_raw_row(1)]))
+        self.assertEqual(code, 429)
+        pend = self.repo.query("SELECT * FROM ingestion_idempotency WHERE idem_key='rk'")
+        self.assertEqual(len(pend), 0)                      # no reservation created
+
+    def test_E12_retry_same_key_after_rate_limit(self):
+        # FIX-01: once the window clears, the same key processes normally (not stuck pending).
+        self.rate["svc-1"] = [1000.0] * 30
+        h = {"Authorization": _tok(["Admin"]), "Idempotency-Key": "rk2"}
+        b = _body(rows=[_raw_row(1)])
+        self.assertEqual(self._call(h, b)[0], 429)
+        self.rate["svc-1"] = []                             # window cleared
+        code, r = self._call(h, b)
+        self.assertEqual(code, 200)
+        self.assertEqual(r["processing_status"], "completed")
+        self.assertEqual(r["written"], 1)
+
+    def test_E13_mapper_constructor_valueerror_400(self):
+        # FIX-02: a ShopeeAffiliateReportMapper constructor ValueError maps to HTTP 400,
+        # before any reservation (no pending key left).
+        orig = sra.ShopeeAffiliateReportMapper
+
+        class _Boom:
+            def __init__(self, *a, **k):
+                raise ValueError("boom")
+
+        sra.ShopeeAffiliateReportMapper = _Boom
+        try:
+            h = {"Authorization": _tok(["Admin"]), "Idempotency-Key": "mk"}
+            code, r = self._call(h, _body(rows=[_raw_row(1)]))
+        finally:
+            sra.ShopeeAffiliateReportMapper = orig
+        self.assertEqual(code, 400)
+        self.assertIn("field_map", r["error"])
+        self.assertEqual(len(self.repo.query("SELECT * FROM ingestion_idempotency WHERE idem_key='mk'")), 0)
+
     def test_E10_field_map_strict_400(self):
         bad_unknown = dict(FIELD_MAP); bad_unknown["evil"] = "x"
         self.assertEqual(self._admin(_body(field_map=bad_unknown))[0], 400)
