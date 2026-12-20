@@ -221,3 +221,15 @@ The R4.1 fail-closed contract is now backed by `vre/transport.py::PinnedIPTransp
 Code review of R4.2 found that Python's default `wrap_socket()` performs the TLS handshake before returning. During that interval the cancellation watcher still referenced the pre-wrap raw socket, which may be detached by the SSL wrapper; therefore cancellation during the implicit handshake was not proven to close the active TLS socket.
 
 The transport now requests `do_handshake_on_connect=False`, publishes the wrapped TLS socket to the cancellation watcher, applies the read timeout, and then explicitly calls `do_handshake()`. The transport test asserts deferred handshake mode. This is an additive hardening change; it has **not** yet been validated by CI on the resulting branch head. Security remains PENDING until fresh CI and review pass. Fake TLS tests do not prove a live certificate-chain handshake. No live fetch/render, paid use, deploy, merge, or Go-Live; USD 0.
+
+
+## Revision R4.3 — CI closeout (2026-12-20)
+
+The earlier R4.3 note stating that CI had not returned is superseded by the completed GitHub Actions run below.
+
+- Tested commit: `52e5ff7d1160f80abb48ebac68575d98f30a64cf` (current PR #20 head at review).
+- GitHub Actions run: **#141 — SUCCESS**; required `test` and `build-images` jobs completed successfully, including the VRE transport tests.
+- The R4.3 fake-socket fixture now implements and asserts the explicit deferred TLS handshake (`do_handshake_on_connect=False`, wrapped socket published to the cancellation watcher before `do_handshake()`).
+- QA disposition for the reviewed offline/mock-first scope: **PASS for CI verification; CTO review found no blocking code defect**.
+- Evidence boundary: tests verify the pinned numeric TCP destination and TLS SNI/Host handoff through the fake-socket transport harness. They do not constitute a live external TLS handshake or authorize external artifact fetching.
+- Scope remains unchanged: no live render/fetch, production credentials, paid usage, Production/VPS deployment, publishing, or Go-Live is authorized by this closeout. Those remain separate CEO approval gates.
