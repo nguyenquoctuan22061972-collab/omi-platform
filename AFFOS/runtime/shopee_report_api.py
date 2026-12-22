@@ -112,8 +112,14 @@ def handle_shopee_report(raw_body: bytes, headers: Mapping[str, str],
     fm_err = _validate_field_map(data.get("field_map"))
     if fm_err:
         return 400, {"error": fm_err}
+    # HARDENING-B (field_map whitespace): _validate_field_map validates on the STRIPPED column name,
+    # so a name like " report_id " passes validation; build the mapper from the SAME stripped values
+    # (and reuse them for the record_id lookup below) so validation and mapper never disagree on which
+    # raw column a logical key points at. Edge whitespace is normalized, not silently honoured.
+    field_map = {k: (v.strip() if isinstance(v, str) else v)
+                 for k, v in data["field_map"].items()}
     try:
-        mapper = ShopeeAffiliateReportMapper(data["field_map"])
+        mapper = ShopeeAffiliateReportMapper(field_map)
     except ValueError as e:
         return 400, {"error": f"invalid field_map: {e}"}
 
@@ -151,53 +157,77 @@ def handle_shopee_report(raw_body: bytes, headers: Mapping[str, str],
                          "idempotency_key": idem_key}
         reserved = True
 
-    # ---- normalize (reused P0 mapper; constructed above) with per-row isolation ----
-    normalized: List[Dict] = []
-    norm_errors = 0
-    norm_error_ids: List = []
-    for i, row in enumerate(rows):
-        if not isinstance(row, dict):
-            norm_errors += 1
-            norm_error_ids.append(f"row[{i}]:not-object")
-            continue
-        try:
-            normalized.append(mapper.normalize(row))
-        except ValueError:
-            norm_errors += 1
-            rid = row.get(data["field_map"].get("record_id", ""), f"row[{i}]")
-            norm_error_ids.append(str(rid))
+    # HARDENING-A (batch idempotency finalize): everything from here runs under a guard so that an
+    # UNEXPECTED failure after the Idempotency-Key was reserved never leaves the key wedged in
+    # "pending" (which would make every later retry return 409 forever). On such a failure we finalize
+    # the reserved key with a TERMINAL "rejected" response via the REUSED commit_response (no second
+    # idempotency engine), so a retry replays 422 instead of hanging. Per-row DB errors are already
+    # isolated inside ingest_shopee_reports_durable; this guard covers residual surprises (e.g. audit).
+    try:
+        # ---- normalize (reused P0 mapper; constructed above) with per-row isolation ----
+        normalized: List[Dict] = []
+        norm_errors = 0
+        norm_error_ids: List = []
+        for i, row in enumerate(rows):
+            if not isinstance(row, dict):
+                norm_errors += 1
+                norm_error_ids.append(f"row[{i}]:not-object")
+                continue
+            try:
+                normalized.append(mapper.normalize(row))
+            except ValueError:
+                norm_errors += 1
+                rid = row.get(field_map.get("record_id", ""), f"row[{i}]")
+                norm_error_ids.append(str(rid))
 
-    # ---- durable write (reused P1 path -> write_conversion_chain, DRY_RUN, is_verified=0) ----
-    res = shopee_mapping.ingest_shopee_reports_durable(store, normalized, data_state="DRY_RUN")
+        # ---- durable write (reused P1 path -> write_conversion_chain, DRY_RUN, is_verified=0) ----
+        res = shopee_mapping.ingest_shopee_reports_durable(store, normalized, data_state="DRY_RUN")
 
-    written = res["written"]
-    skipped = res["skipped"]
-    errors = norm_errors + res["errors"]
-    error_ids = norm_error_ids + res["error_ids"]
+        written = res["written"]
+        skipped = res["skipped"]
+        errors = norm_errors + res["errors"]
+        error_ids = norm_error_ids + res["error_ids"]
 
-    if written == 0 and errors > 0:
-        processing_status, code = "rejected", 422
-    elif errors > 0:
-        processing_status, code = "partial", 200
-    else:
-        processing_status, code = "completed", 200
+        if written == 0 and errors > 0:
+            processing_status, code = "rejected", 422
+        elif errors > 0:
+            processing_status, code = "partial", 200
+        else:
+            processing_status, code = "completed", 200
 
-    response = {
-        "processing_status": processing_status,
-        "data_state": "DRY_RUN",
-        "real_commerce_proof": "NOT YET VERIFIED",
-        "provider": "shopee", "mode": "dry-run",
-        "written": written, "skipped": skipped, "errors": errors, "error_ids": error_ids,
-        "attribution_resolved": False,
-        "idempotency_key": idem_key or None,
-    }
+        response = {
+            "processing_status": processing_status,
+            "data_state": "DRY_RUN",
+            "real_commerce_proof": "NOT YET VERIFIED",
+            "provider": "shopee", "mode": "dry-run",
+            "written": written, "skipped": skipped, "errors": errors, "error_ids": error_ids,
+            "attribution_resolved": False,
+            "idempotency_key": idem_key or None,
+        }
 
-    # ---- audit + idempotency commit ----
-    actor = (claims or {}).get("sub")
-    meta = {"written": written, "skipped": skipped, "errors": errors, "status": processing_status}
-    store.audit("revenue_report_shopee", actor, "shopee", meta)
-    if reserved:
-        store.commit_response(idem_key, response)
-    audit_sink.append({"ts": _now_iso(), "event": "revenue_report_shopee", "actor": actor,
-                       "target": "shopee", "meta": meta})
-    return code, response
+        # ---- audit + idempotency commit ----
+        actor = (claims or {}).get("sub")
+        meta = {"written": written, "skipped": skipped, "errors": errors, "status": processing_status}
+        store.audit("revenue_report_shopee", actor, "shopee", meta)
+        if reserved:
+            store.commit_response(idem_key, response)
+        audit_sink.append({"ts": _now_iso(), "event": "revenue_report_shopee", "actor": actor,
+                           "target": "shopee", "meta": meta})
+        return code, response
+    except Exception:
+        # Unexpected failure after reservation: finalize the key as rejected so retries replay a
+        # terminal 422 (never a wedged 409 pending). Reuses the existing idempotency store only.
+        if reserved:
+            terminal = {
+                "processing_status": "rejected", "data_state": "DRY_RUN",
+                "real_commerce_proof": "NOT YET VERIFIED", "provider": "shopee", "mode": "dry-run",
+                "written": 0, "skipped": 0, "errors": len(rows),
+                "error_ids": ["batch:unexpected-error"], "attribution_resolved": False,
+                "idempotency_key": idem_key,
+            }
+            try:
+                store.commit_response(idem_key, terminal)
+            except Exception:
+                pass  # best-effort finalize; retention job reclaims a still-pending key (see 0004)
+        return 500, {"error": "internal error during report ingestion",
+                     "idempotency_key": idem_key or None}

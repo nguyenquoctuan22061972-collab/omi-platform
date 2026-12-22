@@ -76,7 +76,17 @@ def ingest_shopee_reports_durable(store, normalized_rows: List[Mapping], *,
             errors += 1
             error_ids.append(row.get("source_record_id"))
             continue
-        ok = store.write_conversion_chain(action, data_state=data_state, on_duplicate=on_duplicate)
+        # HARDENING-A (per-row DB-error isolation): write_conversion_chain writes ONE chain in a
+        # single transaction and rolls back on any error (integrity -> skip/raise, other -> raise).
+        # An unexpected DB error (e.g. OperationalError, disk/IO, broken row) must NOT abort the whole
+        # batch: the chain already rolled back (no partial write), so we count this row as an error and
+        # keep processing the independent rows. No second idempotency/writer engine is introduced.
+        try:
+            ok = store.write_conversion_chain(action, data_state=data_state, on_duplicate=on_duplicate)
+        except Exception:
+            errors += 1
+            error_ids.append(action.get("source_record_id"))
+            continue
         if ok:
             written += 1
         else:
