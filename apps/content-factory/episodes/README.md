@@ -20,11 +20,14 @@ python apps/content-factory/episodes/produce.py --channel finance  --ep 1 --no-v
 Output: `build/<kênh>_ep01/` gồm MP4 + `.srt` + `thumbnail.png` + `manifest.json`
 (đã `.gitignore`).
 
-## Lồng tiếng (voiceover)
-Bật tự động theo biến môi trường (xem `libs/video/narration.py`):
-- `NARRATION_FILE=<path>` — dùng file đọc có sẵn (vd xuất từ ElevenLabs).
-- `ELEVENLABS_API_KEY` + `ELEVEN_VOICE_ID` — gọi ElevenLabs REST (TTS) trực tiếp.
-- Không có → chạy nhạc nền (không voice), pipeline vẫn hoàn tất.
+## Lồng tiếng (voiceover) — chọn nhà TTS theo NGÔN NGỮ
+Router `narration_for_language(lang)` (xem `libs/video/narration.py`):
+- **Tiếng Việt (`vi`) → FPT.AI** (`vi-VN-*` bản địa, rõ, không lớ): đặt `FPT_API_KEY`
+  (tùy chọn `FPT_VOICE`, mặc định `banmai`; `FPT_SPEED`).
+- **Tiếng Anh (`en`) → ElevenLabs**: đặt `ELEVENLABS_API_KEY` + `ELEVEN_VOICE_ID`.
+- `NARRATION_FILE=<path>` — ép dùng file đọc có sẵn (thắng mọi ngôn ngữ).
+- Thiếu key của nhà chính → tự thử nhà còn lại → cuối cùng chạy nhạc nền (không voice).
+- Ngôn ngữ lấy từ `channel.lang`; ghi đè bằng `produce.py --lang en` (hoặc `vi`).
 
 ## Thành phần
 | File | Vai trò |

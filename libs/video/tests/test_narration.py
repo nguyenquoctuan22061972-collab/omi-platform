@@ -5,8 +5,12 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 from libs.video import narration as N  # noqa: E402
-from libs.video import (narration_from_env, SilentNarration, FileNarration,  # noqa: E402
-                        ElevenLabsNarration, NarrationSpec)
+from libs.video import (narration_from_env, narration_for_language,  # noqa: E402
+                        SilentNarration, FileNarration,
+                        ElevenLabsNarration, FPTNarration, NarrationSpec)
+
+_EL = {"ELEVENLABS_API_KEY": "k", "ELEVEN_VOICE_ID": "v"}
+_FPT = {"FPT_API_KEY": "fk"}
 
 
 class TestProviderSelection(unittest.TestCase):
@@ -35,10 +39,49 @@ class TestProviderSelection(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             p.synthesize(NarrationSpec("hi"), "/tmp/out.wav")
 
+    def test_fpt_chosen_when_key_present(self):
+        p = narration_from_env(_FPT)
+        self.assertIsInstance(p, FPTNarration)
+
     def test_names(self):
         self.assertEqual(SilentNarration().name, "silent")
         self.assertEqual(FileNarration("x").name, "file")
         self.assertEqual(ElevenLabsNarration("k", "v").name, "elevenlabs")
+        self.assertEqual(FPTNarration("fk").name, "fpt")
+
+    def test_fpt_requires_key(self):
+        with self.assertRaises(ValueError):
+            FPTNarration("")
+
+
+class TestLanguageRouter(unittest.TestCase):
+    """vi → FPT.AI, en → ElevenLabs (yêu cầu CEO)."""
+
+    def test_vietnamese_routes_to_fpt(self):
+        p = narration_for_language("vi", {**_EL, **_FPT})
+        self.assertIsInstance(p, FPTNarration)
+
+    def test_english_routes_to_elevenlabs(self):
+        p = narration_for_language("en", {**_EL, **_FPT})
+        self.assertIsInstance(p, ElevenLabsNarration)
+
+    def test_vi_falls_back_to_elevenlabs_when_no_fpt(self):
+        self.assertIsInstance(narration_for_language("vi", _EL), ElevenLabsNarration)
+
+    def test_en_falls_back_to_fpt_when_no_elevenlabs(self):
+        self.assertIsInstance(narration_for_language("en", _FPT), FPTNarration)
+
+    def test_no_keys_is_silent(self):
+        self.assertIsInstance(narration_for_language("vi", {}), SilentNarration)
+        self.assertIsInstance(narration_for_language("en", {}), SilentNarration)
+
+    def test_narration_file_overrides_language(self):
+        p = narration_for_language("en", {"NARRATION_FILE": "/tmp/a.wav", **_FPT})
+        self.assertIsInstance(p, FileNarration)
+
+    def test_region_codes_accepted(self):
+        self.assertIsInstance(narration_for_language("vi-VN", _FPT), FPTNarration)
+        self.assertIsInstance(narration_for_language("en-US", _EL), ElevenLabsNarration)
 
 
 if __name__ == "__main__":

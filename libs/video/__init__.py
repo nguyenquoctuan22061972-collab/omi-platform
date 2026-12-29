@@ -24,7 +24,9 @@ from .narration import (
     SilentNarration,
     FileNarration,
     ElevenLabsNarration,
+    FPTNarration,
     from_env as narration_from_env,
+    provider_for_language as narration_for_language,
 )
 from .subtitles import srt_from_scenes, write_srt, scene_windows
 
@@ -49,7 +51,9 @@ __all__ = [
     "SilentNarration",
     "FileNarration",
     "ElevenLabsNarration",
+    "FPTNarration",
     "narration_from_env",
+    "narration_for_language",
     "srt_from_scenes",
     "write_srt",
     "scene_windows",

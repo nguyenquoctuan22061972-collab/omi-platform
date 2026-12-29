@@ -21,7 +21,7 @@ for _p in (_ROOT, _HERE):
 
 from libs.video import (  # noqa: E402
     get_channel, Scene, VideoRenderer, ffmpeg_available,
-    download_first, probe_sources, SOURCES, write_srt, narration_from_env,
+    download_first, probe_sources, SOURCES, write_srt, narration_for_language,
     NarrationSpec,
 )
 from libs.youtube import YouTubeRuntime, build_metadata  # noqa: E402
@@ -61,6 +61,7 @@ class EpisodeRequest:
     want_srt: bool = True
     want_thumb: bool = True
     limit_scenes: Optional[int] = None
+    lang: Optional[str] = None   # ghi đè ngôn ngữ (vd "en"); None = dùng ngôn ngữ kênh
 
 
 def _rel(p: str) -> str:
@@ -172,20 +173,22 @@ def make_episode(req: EpisodeRequest, out_dir: Optional[str] = None) -> dict:
                              brand=channel.brand, handle=channel.handle,
                              accent=channel.accent)
 
-    # --- Voice (lồng tiếng) ---
+    # --- Voice (lồng tiếng) — chọn nhà TTS theo NGÔN NGỮ: vi→FPT, en→ElevenLabs ---
     narration_wav = None
+    lang = req.lang or channel.lang
+    report["language"] = lang
     if req.want_voice:
-        provider = narration_from_env()
+        provider = narration_for_language(lang)
         if provider.name != "silent":
             os.makedirs(os.path.join(out_dir, "_work"), exist_ok=True)
             spec = NarrationSpec(text=_script_text_for(plan, scenes),
-                                 lang=channel.lang, voice_hint=channel.voice_hint)
+                                 lang=lang, voice_hint=channel.voice_hint)
             wav = os.path.join(out_dir, "_work", "narration.wav")
             r = provider.synthesize(spec, wav)
             if r:
                 narration_wav = r.path
-                report["narration"] = {"provider": r.provider, "chars": r.chars,
-                                       "duration": r.duration}
+                report["narration"] = {"provider": r.provider, "lang": lang,
+                                       "chars": r.chars, "duration": r.duration}
         if narration_wav is None:
             report["narration"] = {"provider": provider.name, "note": "no voice track"}
 

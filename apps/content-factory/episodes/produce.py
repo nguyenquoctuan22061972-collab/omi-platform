@@ -36,6 +36,8 @@ def main(argv=None) -> int:
     ap.add_argument("--no-srt", action="store_true")
     ap.add_argument("--no-thumb", action="store_true")
     ap.add_argument("--limit-scenes", type=int, default=None, help="giới hạn số cảnh (test)")
+    ap.add_argument("--lang", default=None,
+                    help="ghi đè ngôn ngữ voiceover: 'vi'→FPT.AI, 'en'→ElevenLabs (mặc định theo kênh)")
     ap.add_argument("--list", action="store_true", help="liệt kê kênh")
     ap.add_argument("--probe-only", action="store_true", help="chỉ kiểm tra nguồn ảnh")
     args = ap.parse_args(argv)
@@ -57,7 +59,7 @@ def main(argv=None) -> int:
         channel_key=args.channel, episode_no=args.ep, title=args.title,
         music=not args.no_music, want_voice=not args.no_voice,
         want_srt=not args.no_srt, want_thumb=not args.no_thumb,
-        limit_scenes=args.limit_scenes,
+        limit_scenes=args.limit_scenes, lang=args.lang,
     )
     rep = factory.make_episode(req, out_dir=args.out)
     r = rep["render"]
