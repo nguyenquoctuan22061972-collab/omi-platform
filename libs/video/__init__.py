@@ -25,6 +25,7 @@ from .narration import (
     FileNarration,
     ElevenLabsNarration,
     FPTNarration,
+    VBeeNarration,
     from_env as narration_from_env,
     provider_for_language as narration_for_language,
 )
@@ -52,6 +53,7 @@ __all__ = [
     "FileNarration",
     "ElevenLabsNarration",
     "FPTNarration",
+    "VBeeNarration",
     "narration_from_env",
     "narration_for_language",
     "srt_from_scenes",

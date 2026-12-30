@@ -22,9 +22,13 @@ Output: `build/<kênh>_ep01/` gồm MP4 + `.srt` + `thumbnail.png` + `manifest.j
 
 ## Lồng tiếng (voiceover) — chọn nhà TTS theo NGÔN NGỮ
 Router `narration_for_language(lang)` (xem `libs/video/narration.py`):
-- **Tiếng Việt (`vi`) → FPT.AI** (`vi-VN-*` bản địa, rõ, không lớ): đặt `FPT_API_KEY`
-  (tùy chọn `FPT_VOICE`, mặc định `banmai`; `FPT_SPEED`).
-- **Tiếng Anh (`en`) → ElevenLabs**: đặt `ELEVENLABS_API_KEY` + `ELEVEN_VOICE_ID`.
+- **Tiếng Việt (`vi`) → VBee AIVoice → FPT.AI → ElevenLabs** (ưu tiên lần lượt):
+  - **VBee**: `VBEE_TOKEN` + `VBEE_APP_ID` (tùy chọn `VBEE_VOICE`, mặc định
+    `hn_female_ngochuyen_full_48k-fhg`; `VBEE_SPEED`, `VBEE_BASE_URL`).
+  - **FPT AI Factory** (OpenAI-compatible): `FPT_API_KEY` (sk-), `FPT_BASE_URL`
+    mặc định `https://mkp-api.fptcloud.com/v1`, `FPT_TTS_MODEL` mặc định `FPT.TTS-pro`.
+  - Ép 1 nhà: `VN_TTS_PROVIDER=vbee|fpt`.
+- **Tiếng Anh (`en`) → ElevenLabs**: `ELEVENLABS_API_KEY` + `ELEVEN_VOICE_ID`.
 - `NARRATION_FILE=<path>` — ép dùng file đọc có sẵn (thắng mọi ngôn ngữ).
 - Thiếu key của nhà chính → tự thử nhà còn lại → cuối cùng chạy nhạc nền (không voice).
 - Ngôn ngữ lấy từ `channel.lang`; ghi đè bằng `produce.py --lang en` (hoặc `vi`).

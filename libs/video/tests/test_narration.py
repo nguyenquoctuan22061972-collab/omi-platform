@@ -7,10 +7,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 from libs.video import narration as N  # noqa: E402
 from libs.video import (narration_from_env, narration_for_language,  # noqa: E402
                         SilentNarration, FileNarration,
-                        ElevenLabsNarration, FPTNarration, NarrationSpec)
+                        ElevenLabsNarration, FPTNarration, VBeeNarration,
+                        NarrationSpec)
 
 _EL = {"ELEVENLABS_API_KEY": "k", "ELEVEN_VOICE_ID": "v"}
 _FPT = {"FPT_API_KEY": "fk"}
+_VBEE = {"VBEE_TOKEN": "vt", "VBEE_APP_ID": "app1"}
 
 
 class TestProviderSelection(unittest.TestCase):
@@ -66,34 +68,51 @@ class TestProviderSelection(unittest.TestCase):
         self.assertEqual(p.base_url, "https://token-api.fpt.ai/v1")
         self.assertEqual(p.model, "FPT.TTS-ultra")
 
+    def test_vbee_chosen_when_creds_present(self):
+        p = narration_from_env(_VBEE)
+        self.assertIsInstance(p, VBeeNarration)
+        self.assertEqual(p.app_id, "app1")
+
+    def test_vbee_requires_token_and_app(self):
+        with self.assertRaises(ValueError):
+            VBeeNarration("t", "")
+        with self.assertRaises(ValueError):
+            VBeeNarration("", "a")
+        self.assertEqual(VBeeNarration("t", "a").name, "vbee")
+
 
 class TestLanguageRouter(unittest.TestCase):
-    """vi → FPT.AI, en → ElevenLabs (yêu cầu CEO)."""
+    """vi → VBee → FPT → ElevenLabs; en → ElevenLabs."""
 
-    def test_vietnamese_routes_to_fpt(self):
+    def test_vietnamese_prefers_vbee(self):
+        p = narration_for_language("vi", {**_EL, **_FPT, **_VBEE})
+        self.assertIsInstance(p, VBeeNarration)
+
+    def test_vietnamese_fpt_when_no_vbee(self):
         p = narration_for_language("vi", {**_EL, **_FPT})
         self.assertIsInstance(p, FPTNarration)
 
+    def test_vn_provider_override_forces_fpt(self):
+        p = narration_for_language("vi", {**_FPT, **_VBEE, "VN_TTS_PROVIDER": "fpt"})
+        self.assertIsInstance(p, FPTNarration)
+
     def test_english_routes_to_elevenlabs(self):
-        p = narration_for_language("en", {**_EL, **_FPT})
+        p = narration_for_language("en", {**_EL, **_FPT, **_VBEE})
         self.assertIsInstance(p, ElevenLabsNarration)
 
-    def test_vi_falls_back_to_elevenlabs_when_no_fpt(self):
+    def test_vi_falls_back_to_elevenlabs_when_no_vn_provider(self):
         self.assertIsInstance(narration_for_language("vi", _EL), ElevenLabsNarration)
-
-    def test_en_falls_back_to_fpt_when_no_elevenlabs(self):
-        self.assertIsInstance(narration_for_language("en", _FPT), FPTNarration)
 
     def test_no_keys_is_silent(self):
         self.assertIsInstance(narration_for_language("vi", {}), SilentNarration)
         self.assertIsInstance(narration_for_language("en", {}), SilentNarration)
 
     def test_narration_file_overrides_language(self):
-        p = narration_for_language("en", {"NARRATION_FILE": "/tmp/a.wav", **_FPT})
+        p = narration_for_language("en", {"NARRATION_FILE": "/tmp/a.wav", **_VBEE})
         self.assertIsInstance(p, FileNarration)
 
     def test_region_codes_accepted(self):
-        self.assertIsInstance(narration_for_language("vi-VN", _FPT), FPTNarration)
+        self.assertIsInstance(narration_for_language("vi-VN", _VBEE), VBeeNarration)
         self.assertIsInstance(narration_for_language("en-US", _EL), ElevenLabsNarration)
 
 
