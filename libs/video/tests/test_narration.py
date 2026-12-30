@@ -53,6 +53,19 @@ class TestProviderSelection(unittest.TestCase):
         with self.assertRaises(ValueError):
             FPTNarration("")
 
+    def test_fpt_defaults_ai_factory(self):
+        p = narration_from_env({"FPT_API_KEY": "sk-x"})
+        self.assertEqual(p.base_url, "https://mkp-api.fptcloud.com/v1")
+        self.assertEqual(p.model, "FPT.TTS-pro")
+        self.assertEqual(p._speed(), 1.0)       # speed 0/legacy → 1.0 chuẩn OpenAI
+
+    def test_fpt_base_and_model_override(self):
+        p = narration_from_env({"FPT_API_KEY": "sk-x",
+                                "FPT_BASE_URL": "https://token-api.fpt.ai/v1",
+                                "FPT_TTS_MODEL": "FPT.TTS-ultra"})
+        self.assertEqual(p.base_url, "https://token-api.fpt.ai/v1")
+        self.assertEqual(p.model, "FPT.TTS-ultra")
+
 
 class TestLanguageRouter(unittest.TestCase):
     """vi → FPT.AI, en → ElevenLabs (yêu cầu CEO)."""

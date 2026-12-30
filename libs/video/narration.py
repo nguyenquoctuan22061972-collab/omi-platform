@@ -147,22 +147,30 @@ class ElevenLabsNarration(NarrationProvider):
 
 
 class FPTNarration(NarrationProvider):
-    """Gọi FPT.AI TTS (v5) — giọng tiếng Việt bản địa, rõ ràng, không lớ.
+    """Gọi TTS tiếng Việt của FPT AI Factory — OpenAI-compatible.
 
-    POST text (header api-key/voice/speed) → trả JSON có link 'async'; file mp3 sinh
-    bất đồng bộ nên phải poll link đó tới khi có audio. Chỉ dùng khi có api_key (tốn
-    credit FPT). Lazy: không gọi mạng khi import.
+    POST {base_url}/audio/speech, auth `Authorization: Bearer <sk-...>`, body kiểu OpenAI
+    ({model, input, voice, response_format, speed}); trả thẳng bytes audio (mp3). Model
+    `FPT.TTS-pro`/`FPT.TTS-ultra`. Nếu endpoint trả JSON có 'async' (kiểu TTS v5 cũ) thì tự
+    poll link đó. Lazy: không gọi mạng khi import. Chỉ dùng khi có api_key (tốn credit FPT).
+
+    Lưu ý: endpoint consumer cũ api.fpt.ai/hmi/tts/v5 (header api-key) đã ngừng phục vụ cá
+    nhân → dùng AI Factory (base_url mkp-api.fptcloud.com/v1 hoặc token-api.fpt.ai/v1).
     """
 
     name = "fpt"
-    HOST = "api.fpt.ai"
 
-    def __init__(self, api_key: str, voice: str = "banmai", speed: str = "0"):
+    def __init__(self, api_key: str, voice: str = "banmai", speed: str = "1.0",
+                 base_url: str = "https://mkp-api.fptcloud.com/v1",
+                 model: str = "FPT.TTS-pro", audio_format: str = "mp3"):
         if not api_key:
             raise ValueError("FPTNarration cần api_key")
         self.api_key = api_key
         self.voice = voice
         self.speed = str(speed)
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.fmt = audio_format
 
     def _ctx(self):
         import ssl
@@ -175,48 +183,65 @@ class FPTNarration(NarrationProvider):
                 pass
         return ctx
 
+    def _speed(self) -> float:
+        try:
+            s = float(self.speed)
+        except (TypeError, ValueError):
+            return 1.0
+        # 0 là mặc định kiểu v5 cũ → chuẩn OpenAI dùng 1.0
+        return 1.0 if s == 0 else s
+
     def synthesize(self, spec, out_wav):
         import json
         import time
         import urllib.request
 
         ctx = self._ctx()
+        body = json.dumps({
+            "model": self.model,
+            "input": spec.text or "",
+            "voice": self.voice,
+            "response_format": self.fmt,
+            "speed": self._speed(),
+        }).encode("utf-8")
         req = urllib.request.Request(
-            f"https://{self.HOST}/hmi/tts/v5",
-            data=(spec.text or "").encode("utf-8"), method="POST",
-        )
-        req.add_header("api-key", self.api_key)
-        req.add_header("voice", self.voice)
-        req.add_header("speed", self.speed)
-        req.add_header("Content-Type", "text/plain; charset=utf-8")
-        with urllib.request.urlopen(req, timeout=60, context=ctx) as resp:
-            info = json.loads(resp.read().decode("utf-8"))
-        if info.get("error") not in (0, None) or not info.get("async"):
-            raise RuntimeError(f"FPT TTS từ chối: {info}")
-        audio_url = info["async"]
+            f"{self.base_url}/audio/speech", data=body, method="POST")
+        req.add_header("Authorization", f"Bearer {self.api_key}")
+        req.add_header("Content-Type", "application/json")
+        with urllib.request.urlopen(req, timeout=120, context=ctx) as resp:
+            data = resp.read()
 
-        # file sinh bất đồng bộ → poll link tới khi có mp3 thật
-        mp3 = out_wav + ".mp3"
-        last = None
-        for attempt in range(15):
-            time.sleep(1.5 if attempt == 0 else 2.0)
-            try:
-                with urllib.request.urlopen(
-                    urllib.request.Request(audio_url), timeout=60, context=ctx
-                ) as r2:
-                    audio = r2.read()
-                if len(audio) > 2048 and audio[:1] != b"{":
-                    with open(mp3, "wb") as f:
-                        f.write(audio)
-                    break
-            except Exception as e:  # pragma: no cover - phụ thuộc mạng
-                last = e
-        else:
-            raise RuntimeError(f"FPT audio chưa sẵn sàng sau khi poll: {last}")
+        audio = data
+        # một số triển khai trả JSON {async: url} (kiểu v5) → poll lấy file
+        if data[:1] == b"{":
+            info = json.loads(data.decode("utf-8", "replace"))
+            audio_url = info.get("async")
+            if not audio_url:
+                raise RuntimeError(f"FPT TTS trả JSON không có audio: {info}")
+            last = None
+            for attempt in range(15):
+                time.sleep(1.5 if attempt == 0 else 2.0)
+                try:
+                    with urllib.request.urlopen(
+                        urllib.request.Request(audio_url), timeout=60, context=ctx
+                    ) as r2:
+                        got = r2.read()
+                    if len(got) > 2048 and got[:1] != b"{":
+                        audio = got
+                        break
+                except Exception as e:  # pragma: no cover - phụ thuộc mạng
+                    last = e
+            else:
+                raise RuntimeError(f"FPT audio chưa sẵn sàng sau khi poll: {last}")
 
-        to_wav(mp3, out_wav)
+        if len(audio) < 2048:
+            raise RuntimeError(f"FPT audio quá nhỏ ({len(audio)}B)")
+        raw = out_wav + "." + (self.fmt or "mp3")
+        with open(raw, "wb") as f:
+            f.write(audio)
+        to_wav(raw, out_wav)
         try:
-            os.remove(mp3)
+            os.remove(raw)
         except OSError:
             pass
         return NarrationResult(out_wav, probe_duration(out_wav), self.name,
@@ -235,8 +260,14 @@ def _elevenlabs_from_env(env):
 def _fpt_from_env(env):
     key = env.get("FPT_API_KEY")
     if key:
-        return FPTNarration(key, env.get("FPT_VOICE", "banmai"),
-                            env.get("FPT_SPEED", "0"))
+        return FPTNarration(
+            key,
+            voice=env.get("FPT_VOICE", "banmai"),
+            speed=env.get("FPT_SPEED", "1.0"),
+            base_url=env.get("FPT_BASE_URL", "https://mkp-api.fptcloud.com/v1"),
+            model=env.get("FPT_TTS_MODEL", "FPT.TTS-pro"),
+            audio_format=env.get("FPT_FORMAT", "mp3"),
+        )
     return None
 
 
